@@ -42,6 +42,8 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui_renderer_d3d11: Builds for Windows cross-compiled from macOS or Linux compile shaders with the program `GPUI_FXC_PATH` names, such as a script that runs `fxc.exe` under Wine. Without `GPUI_FXC_PATH` or `GPUI_SHADERS_DIR`, a release build now stops with a Cargo error instead of a build script panic.
+
 ### Changed
 
 ### Fixed
