@@ -39,7 +39,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=GPUI_FXC_PATH");
     println!("cargo:rerun-if-env-changed=GPUI_SHADERS_DIR");
 
-    // A build script's own `cfg` describes the host; the target's comes from `CARGO_CFG_*`.
     let targets_windows = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
     if !targets_windows {
         return;
@@ -108,8 +107,6 @@ fn write_placeholder_shaders(out_dir: &Path) {
     }
 }
 
-/// Runs `fxc`: `fxc.exe` itself on Windows and, on other hosts, a program that runs it with the
-/// arguments it is given.
 mod shader_compilation {
     use std::{
         path::{Path, PathBuf},
