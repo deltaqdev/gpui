@@ -968,8 +968,7 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
   return ycbcrToRGBTransform * ycbcr;
 }
 
-// Like a biplanar surface, a BGRA surface draws opaque: its alpha channel is
-// ignored.
+// Surfaces draw opaque, so alpha is ignored.
 fragment float4 bgra_surface_fragment(SurfaceFragmentInput input [[stage_in]],
                                       texture2d<float> bgra_texture
                                       [[texture(SurfaceInputIndex_BgraTexture)]]) {

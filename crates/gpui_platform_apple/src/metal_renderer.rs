@@ -1212,8 +1212,7 @@ impl MetalRenderer {
 
         for (index, surface) in surfaces.iter().enumerate() {
             let image_buffer = &surface.image_buffer;
-            // Leave out a surface that can't be drawn rather than the whole
-            // frame, so the rest of the window keeps updating.
+            // Skip only this surface, so the rest of the window keeps updating.
             if let Err(error) =
                 self.bind_surface_textures(image_buffer, command_encoder, surface_textures)
             {
@@ -1278,8 +1277,6 @@ impl MetalRenderer {
             }
             surface_textures.extend([y_texture, cb_cr_texture]);
         } else if pixel_format == kCVPixelFormatType_32BGRA {
-            // Framebuffers shared by another process, such as the iOS
-            // Simulator's, arrive as BGRA.
             let (texture, metal_texture) =
                 self.core_video_texture(image_buffer, 0, MTLPixelFormat::BGRA8Unorm)?;
             command_encoder.setRenderPipelineState(&self.bgra_surfaces_pipeline_state);
@@ -1858,9 +1855,7 @@ mod tests {
         Ok(())
     }
 
-    /// Creates a 16 by 16 pixel buffer. One backed by an IOSurface is the kind
-    /// a camera, a video decoder, or another process's framebuffer hands to an
-    /// application; Metal can't sample one that isn't.
+    /// A 16 by 16 pixel buffer. Metal can only sample one backed by an IOSurface.
     fn pixel_buffer(pixel_format: u32, io_surface: bool) -> CFRetained<CVPixelBuffer> {
         // SAFETY: CoreVideo initializes this key before any of its functions can be called.
         let surface_properties_key = unsafe { kCVPixelBufferIOSurfacePropertiesKey };
@@ -1953,7 +1948,7 @@ mod tests {
 
     #[test]
     fn render_bgra_core_video_surface() -> Result<()> {
-        // Alpha is zero to show that, like a biplanar buffer, a BGRA buffer draws opaque.
+        // Zero alpha checks that the surface still draws opaque.
         let mut scene = Scene::default();
         scene.insert_primitive(surface_at(
             0.0,

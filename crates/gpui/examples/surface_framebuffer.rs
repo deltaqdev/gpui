@@ -1,12 +1,8 @@
-//! IOSurface-backed BGRA framebuffers, allocated once, written in place by a
-//! producer thread and shown by three `surface` elements at once.
+//! IOSurface-backed BGRA framebuffers written in place by a producer thread and
+//! shown by three `surface` elements, without copying the pixels.
 //!
-//! This is the shape of an out-of-process renderer (a simulator, a VNC client,
-//! a game): the producer owns the pixels, GPUI samples the same memory on the
-//! GPU each frame, and nothing is copied or re-uploaded.
-//!
-//! Click the mode button to compare one buffer, which tears because the GPU
-//! reads while the producer writes, with three buffers in rotation.
+//! The mode button switches between three buffers in rotation and one buffer,
+//! which tears because the GPU reads while the producer writes.
 
 #[cfg(target_os = "macos")]
 #[path = "example_support/fonts.rs"]
