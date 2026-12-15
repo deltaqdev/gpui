@@ -6030,6 +6030,11 @@ impl Window {
 
     /// Paint a surface into the scene for the next frame at the current z-index.
     ///
+    /// The image buffer must be backed by an IOSurface, in
+    /// `kCVPixelFormatType_420YpCbCr8BiPlanarFullRange` or `kCVPixelFormatType_32BGRA`.
+    /// Surfaces draw opaque. A surface that can't be drawn is left out of the
+    /// frame and an error is logged.
+    ///
     /// This method should only be called as part of the paint phase of element drawing.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub fn paint_surface(

@@ -163,5 +163,7 @@ best starting point for new applications:
 - `native_view_appkit_field` checks that an AppKit text field outside GPUI
   keeps keyboard input next to a native view on macOS.
 - `ownership_post` supports the ownership and data-flow documentation.
+- `surface_framebuffer` draws IOSurface-backed BGRA buffers that another thread
+  writes in place, on macOS.
 - `paths_bench` is a path rendering benchmark.
 - `tree` renders a deep tree of nested elements.
