@@ -75,3 +75,19 @@ and `docs/`. For what we merge, read [CONTRIBUTING.md](CONTRIBUTING.md).
 - The browser gallery in `crates/gpui_platform_web/examples/hello_web` has its own Cargo
   workspace and toolchain. Test it from that directory; root workspace tests
   do not build or run the gallery.
+
+## This fork
+
+This is deltaqdev/gpui, DeltaQ's fork of zed-industries/gpui. Read
+[deltaq/CONVENTIONS.md](deltaq/CONVENTIONS.md) before changing anything. Where
+it differs from the rules above, it wins.
+
+- Fork work merges into `rexa`, never `main`, which mirrors upstream and is the
+  GitHub default. Open pull requests with
+  `gh pr create --repo deltaqdev/gpui --base rexa`. Never open one against
+  zed-industries/gpui.
+- Record each change in `deltaq/changes.toml` in the same pull request.
+  `RELEASE_NOTES.md` stays identical to upstream; put its line in the entry's
+  `summary` instead.
+- Fork CI runs only the docs checks. Run the tests yourself, list them in the
+  pull request, and name the platforms you did not build.
