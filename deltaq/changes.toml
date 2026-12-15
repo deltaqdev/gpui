@@ -18,7 +18,7 @@
 name = "fork-workflow"
 kind = "own"
 summary = "Point agents at the fork conventions from `AGENTS.md`."
-fork_pr = 0
+fork_pr = 4
 upstream_pr = 0
 head_sha = ""
 ported_from = []
