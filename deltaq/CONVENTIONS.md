@@ -20,8 +20,8 @@ every sync with no record of why it exists.
 
 | Branch | Purpose |
 |---|---|
-| `main` | Mirror of upstream `main`, and GitHub's default branch. Never commit to it. |
-| `rexa` | Upstream plus merged changes. Consumers pin commits of it, never the branch. |
+| `rexa` | GitHub's default branch. Upstream plus merged changes. Consumers pin commits of it, never the branch. |
+| `main` | Mirror of upstream `main`. Never commit to it. |
 | `change/<name>`, `port/<name>` | One change, based on `rexa`. |
 | `adopt/pr-<n>` | An open upstream pull request, merged early. |
 | `sync/<tag>`, `sync/main-<sha>` | Upstream merged into `rexa`. |
@@ -94,9 +94,8 @@ zed-industries/gpui. Then set `upstream_pr`.
 ## Traps
 
 - This is a GitHub fork, so `gh` can resolve to upstream. Check that
-  `gh repo set-default --view` prints `deltaqdev/gpui`.
-- `gh pr create` targets `main` by default. Pass
-  `--repo deltaqdev/gpui --base rexa`.
+  `gh repo set-default --view` prints `deltaqdev/gpui`, or pass
+  `--repo deltaqdev/gpui`.
 - Fork CI runs only the docs checks. The test jobs need upstream's Namespace
   runners and fail after 24 hours. Run the tests locally, list them in the pull
   request, and name the platforms you didn't build.
