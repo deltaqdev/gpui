@@ -31,11 +31,11 @@ no record of why it exists.
 | Branch | Purpose |
 |---|---|
 | `main` | Mirror of upstream `main`. GitHub's default branch here. Never commit to it. |
-| `rexa` | An upstream release plus merged changes. Consumers pin commits of this branch. |
+| `rexa` | Upstream plus merged changes. Consumers pin commits of this branch. |
 | `port/<name>` | A change brought over from deltaqdev/gpui-zed, based on `rexa`. |
 | `change/<name>` | A new change, based on `rexa`. |
 | `adopt/pr-<n>` | An open zed-industries/gpui pull request, merged before upstream merges it. |
-| `sync/<tag>` | An upstream release merged into `rexa`. |
+| `sync/<tag>`, `sync/main-<sha>` | An upstream release, or upstream `main` at a commit, merged into `rexa`. |
 
 Consumers pin a commit (`rev`), never the branch, so a merge into `rexa`
 changes nobody's build until they bump the pin.
@@ -62,8 +62,9 @@ by the same convention.
 1. `tracking`: carried on `rexa`. When `upstream_pr` is set, watch that pull
    request.
 2. `merged-upstream`: upstream merged it, or an equivalent. The sync that
-   brings in the release containing it takes upstream's version of the
-   change's `files` and sets the status to `done`.
+   brings it into `rexa` takes upstream's version of the change's `files` and
+   sets the status to `done`. The entry stays, as the record of what the fork
+   carried.
 3. `closed-upstream`: upstream closed the pull request unmerged. Keep the
    change as `kind = "own"`, or revert it from `rexa` and set it to `done`.
 
@@ -71,20 +72,27 @@ A change upstream will not take is still tracked, with `upstream_pr = 0`.
 
 ## Syncing upstream
 
-`rexa` follows upstream releases. To bring in a new one:
+`rexa` follows upstream releases. Between releases, merging upstream `main` at
+a commit is fine too, when `rexa` needs something upstream merged but has not
+released yet.
 
 ```sh
 git remote add upstream https://github.com/zed-industries/gpui   # once per clone
 git fetch upstream --tags
-git switch -c sync/v0.4.0 origin/rexa
+
+git switch -c sync/v0.4.0 origin/rexa          # a release
 git merge v0.4.0
+
+git switch -c sync/main-129cd5f3 origin/rexa   # or upstream main at a commit
+git merge 129cd5f3
 ```
 
 Conflicts land only in paths listed in `changes.toml`. For a change upstream
 merged, take upstream's side (`git checkout --theirs -- <files>`) and mark it
 `done`. For the rest, keep the change and adapt it to the new upstream code.
-Open the pull request against `rexa` and merge it with a merge commit, not a
-squash, so `rexa` keeps upstream's history.
+Merge the result into `rexa` with a merge commit, never a squash, whether
+through a pull request or by hand, so `rexa` keeps upstream's history and
+later syncs find the common ancestor.
 
 Change pull requests are squash-merged, so each change is one commit on
 `rexa`. That commit is what gets cherry-picked when the change goes upstream.
