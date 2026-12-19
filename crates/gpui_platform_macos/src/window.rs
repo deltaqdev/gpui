@@ -59,7 +59,7 @@ use parking_lot::Mutex;
 use raw_window_handle as rwh;
 use smallvec::SmallVec;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::{CStr, CString, c_void},
     mem,
     ops::Range,
@@ -271,6 +271,19 @@ unsafe fn build_classes() {
             decl.add_method(
                 sel!(characterIndexForPoint:),
                 character_index_for_point as extern "C" fn(_, Sel, NSPoint) -> NSUInteger,
+            );
+
+            decl.add_method(
+                sel!(accessibilityChildren),
+                accessibility_children as extern "C" fn(_, Sel) -> *mut AnyObject,
+            );
+            decl.add_method(
+                sel!(accessibilityFocusedUIElement),
+                accessibility_focused_ui_element as extern "C" fn(_, Sel) -> *mut AnyObject,
+            );
+            decl.add_method(
+                sel!(accessibilityHitTest:),
+                accessibility_hit_test as extern "C" fn(_, Sel, NSPoint) -> *mut AnyObject,
             );
             native_views::add_view_methods(&mut decl);
             crate::quick_look::add_view_methods(&mut decl);
@@ -712,7 +725,9 @@ struct MacWindowState {
     toggle_tab_bar_callback: Option<Box<dyn FnMut()>>,
     activated_least_once: bool,
     closed: Arc<AtomicBool>,
-    accesskit_adapter: Option<accesskit_macos::SubclassingAdapter>,
+    // Shared so AccessKit is called without the window state lock held: AppKit can query
+    // accessibility while GPUI holds it, and raising events can trigger more queries.
+    accesskit: Option<Rc<RefCell<AccessKitState>>>,
     // The parent window if this window is a sheet (Dialog kind)
     sheet_parent: Option<*mut AnyObject>,
     native_views: native_views::NativeViews,
@@ -1226,7 +1241,7 @@ impl MacWindow {
                     toggle_tab_bar_callback: None,
                     activated_least_once: false,
                     closed: Arc::new(AtomicBool::new(false)),
-                    accesskit_adapter: None,
+                    accesskit: None,
                     sheet_parent: None,
                     native_views: native_views::NativeViews::default(),
                 })
@@ -1465,15 +1480,9 @@ impl MacWindow {
 impl Drop for MacWindow {
     fn drop(&mut self) {
         let mut this = self.0.lock();
-        // `accesskit_macos::SubclassingAdapter::for_window` strong-retains the
-        // window's content view, and that content view keeps the `GPUIView` it
-        // hosts alive. Together with the `Rc<Mutex<MacWindowState>>` parked in
-        // both views' `windowState` ivar, that forms
-        // `MacWindowState -> adapter -> content view -> GPUIView -> MacWindowState`,
-        // a cycle the delegate/`frame_source` teardown below cannot break. Drop
-        // the adapter here so the native view, its `CAMetalLayer` and the
-        // renderer's command queue are actually released with the window.
-        drop(this.accesskit_adapter.take());
+        // The `GPUIView` outlives this until AppKit finishes closing the window. Queries in
+        // the meantime get `NSView`'s defaults rather than a tree GPUI no longer updates.
+        this.accesskit.take();
         this.renderer.destroy();
         let window = this.native_window;
         let sheet_parent = this.sheet_parent.take();
@@ -2612,23 +2621,39 @@ impl PlatformWindow for MacWindow {
         };
         let action_handler = A11yActionHandler(callbacks.action);
 
+        // `GPUIView` forwards the `NSView` accessibility methods to this adapter. AccessKit's
+        // `SubclassingAdapter` restores the view's class when dropped, which discards the KVO
+        // subclass AppKit's Touch Bar support installs on it, and AppKit then throws while
+        // the window closes.
+        //
+        // The window is usually key already, and AppKit won't report that again.
+        let is_focused = native_views::gpui_view_is_focused(&lock);
+        // SAFETY: `native_view` is the live `GPUIView` this state belongs to, and this runs on
+        // the main thread. The adapter only keeps a weak reference to it.
         let adapter = unsafe {
-            accesskit_macos::SubclassingAdapter::for_window(
-                lock.native_window as *mut c_void,
-                activation_handler,
+            accesskit_macos::Adapter::new(
+                lock.native_view.as_ptr().cast(),
+                is_focused,
                 action_handler,
             )
         };
 
-        lock.accesskit_adapter = Some(adapter);
+        lock.accesskit = Some(Rc::new(RefCell::new(AccessKitState {
+            adapter,
+            activation_handler,
+        })));
     }
 
     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
-        let events = {
-            let mut lock = self.0.lock();
-            lock.accesskit_adapter
-                .as_mut()
-                .and_then(|adapter| adapter.update_if_active(|| tree_update))
+        let Some(accesskit) = self.0.lock().accesskit.clone() else {
+            return;
+        };
+        let events = match accesskit.try_borrow_mut() {
+            Ok(mut accesskit) => accesskit.adapter.update_if_active(|| tree_update),
+            Err(_) => {
+                log::error!("dropped accessibility tree update during an accessibility query");
+                None
+            }
         };
         if let Some(events) = events {
             events.raise();
@@ -2638,6 +2663,11 @@ impl PlatformWindow for MacWindow {
     fn a11y_update_window_bounds(&self) {
         // macOS handles window bounds tracking automatically via NSAccessibility.
     }
+}
+
+struct AccessKitState {
+    adapter: accesskit_macos::Adapter,
+    activation_handler: A11yActivationHandler,
 }
 
 struct A11yActivationHandler {
@@ -2797,6 +2827,60 @@ extern "C" fn dealloc_view(this: &AnyObject, _: Sel) {
         drop_window_state(this);
         let _: () = msg_send![super(this, class!(NSView)), dealloc];
     }
+}
+
+/// Runs `f` with the view's AccessKit state. Returns `None` when accessibility is off or torn
+/// down, and, rather than deadlock or panic, when the query arrives while GPUI holds the
+/// window state lock or from within AccessKit.
+fn with_accesskit_state<R>(
+    view: &AnyObject,
+    f: impl FnOnce(&mut AccessKitState) -> R,
+) -> Option<R> {
+    // SAFETY: `view` is a `GPUIView`, which declares the window state ivar.
+    let window_state = unsafe { window_state_if_set(view) }?;
+    let accesskit = window_state.try_lock()?.accesskit.clone()?;
+    let mut accesskit = accesskit.try_borrow_mut().ok()?;
+    Some(f(&mut accesskit))
+}
+
+extern "C" fn accessibility_children(this: &AnyObject, _: Sel) -> *mut AnyObject {
+    with_accesskit_state(this, |state| {
+        state
+            .adapter
+            .view_children(&mut state.activation_handler)
+            .cast::<AnyObject>()
+    })
+    // SAFETY: `GPUIView` is an `NSView` subclass, and `NSView` implements this method.
+    .unwrap_or_else(|| unsafe { msg_send![super(this, class!(NSView)), accessibilityChildren] })
+}
+
+extern "C" fn accessibility_focused_ui_element(this: &AnyObject, _: Sel) -> *mut AnyObject {
+    with_accesskit_state(this, |state| {
+        state
+            .adapter
+            .focus(&mut state.activation_handler)
+            .cast::<AnyObject>()
+    })
+    // SAFETY: `GPUIView` is an `NSView` subclass, and `NSView` implements this method.
+    .unwrap_or_else(|| unsafe {
+        msg_send![super(this, class!(NSView)), accessibilityFocusedUIElement]
+    })
+}
+
+extern "C" fn accessibility_hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObject {
+    with_accesskit_state(this, |state| {
+        state
+            .adapter
+            .hit_test(
+                accesskit_macos::NSPoint::new(point.x, point.y),
+                &mut state.activation_handler,
+            )
+            .cast::<AnyObject>()
+    })
+    // SAFETY: `GPUIView` is an `NSView` subclass, and `NSView` implements this method.
+    .unwrap_or_else(|| unsafe {
+        msg_send![super(this, class!(NSView)), accessibilityHitTest: point]
+    })
 }
 
 fn add_mouse_tracking_area(native_view: &NSView) {
@@ -3562,13 +3646,18 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
     let executor = lock.foreground_executor.clone();
     drop(lock);
 
-    let a11y_events = {
-        let mut lock = window_state.lock();
+    let (accesskit, is_focused) = {
+        let lock = window_state.lock();
         let is_focused = is_active && native_views::gpui_view_is_focused(&lock);
-        lock.accesskit_adapter
-            .as_mut()
-            .and_then(|adapter| adapter.update_view_focus_state(is_focused))
+        (lock.accesskit.clone(), is_focused)
     };
+    let a11y_events = accesskit.and_then(|accesskit| match accesskit.try_borrow_mut() {
+        Ok(mut accesskit) => accesskit.adapter.update_view_focus_state(is_focused),
+        Err(_) => {
+            log::error!("dropped accessibility focus change during an accessibility query");
+            None
+        }
+    });
     if let Some(events) = a11y_events {
         events.raise();
     }
