@@ -53,6 +53,17 @@ Use a GPU and driver that support Direct3D 11. For a native `--release` build,
 GPUI uses the Windows SDK's `fxc.exe` to compile and embed shaders. A default
 debug build does not use `fxc.exe` at build time.
 
+When you cross-compile for Windows from macOS or Linux, for example with
+`cargo-xwin`, a `--release` build needs one of these environment variables:
+
+- `GPUI_FXC_PATH`: a program that runs `fxc.exe` with the arguments it is given,
+  such as a script that runs it under Wine.
+- `GPUI_SHADERS_DIR`: a directory with the `.cso` files from
+  `gpui_renderer_d3d11`'s `OUT_DIR` in a Windows build of the same GPUI version.
+
+A debug build without either still compiles, but it can't create a Direct3D 11
+renderer.
+
 ## Troubleshooting {#troubleshooting}
 
 - If Cargo can't find `link.exe`, check that you've installed the C++ workload
