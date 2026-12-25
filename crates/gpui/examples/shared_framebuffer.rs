@@ -334,7 +334,7 @@ mod example {
         }
     }
 
-    pub fn run() {
+    pub(super) fn run() {
         application().run(|cx: &mut App| {
             if !example_support::load_fonts(cx) {
                 return;
