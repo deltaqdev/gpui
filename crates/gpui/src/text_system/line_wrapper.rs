@@ -1,5 +1,6 @@
 use crate::{FontId, Pixels, SharedString, TextRun, TextSystem, px};
 use gpui_util::collections::FxHashMap;
+use itertools::Itertools as _;
 use std::{borrow::Cow, iter, ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -513,8 +514,20 @@ impl LineWrapper {
 
     /// The byte offsets in `text` at which a line break is allowed.
     pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> {
+        // Unicode forbids a break before a full stop, even after a space (UAX #14, LB15d). That
+        // keeps a detached stop with its sentence, but a word that starts with one, such as
+        // `.gitignore`, wraps like any other.
+        let dotted_words = text
+            .match_indices(" .")
+            .filter_map(|(index, space_and_stop)| {
+                text[index + space_and_stop.len()..]
+                    .starts_with(char::is_alphanumeric)
+                    .then_some(index + 1)
+            });
         icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
             .segment_str(text)
+            .merge(dotted_words)
+            .dedup()
     }
 
     #[inline(always)]
@@ -1048,6 +1061,10 @@ mod tests {
             ("aaa αβγδε", "aaa αβγδ", 4),
             ("aaa a\u{a0}b", "aaa a\u{a0}", 4),
             ("aaa 你好！", "aaa 你好", 7),
+            ("aaa .detents", "aaa .detent", 4),
+            ("aaa .5 b", "aaa .", 4),
+            ("aaa bbb ...", "aaa bbb ..", 4),
+            ("aaa bbb .", "aaa bbb ", 4),
         ] {
             let wrap_width = fitting_prefix
                 .chars()

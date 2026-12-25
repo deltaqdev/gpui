@@ -167,3 +167,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui_platform_apple/src/metal_renderer.rs"]
 status = "tracking"
+
+[[change]]
+name = "wrap-before-dotted-words"
+kind = "own"
+summary = "gpui: Text can wrap before a word that starts with a full stop, such as `.gitignore`."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/text_system/line_wrapper.rs"]
+status = "tracking"
