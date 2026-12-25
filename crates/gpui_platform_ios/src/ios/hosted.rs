@@ -126,6 +126,7 @@ impl PlatformHostedSurface for IosHostedSurface {
             if hosted.frozen.replace(frozen) == frozen {
                 return;
             }
+            window.set_accessibility_hidden(frozen);
             match (state, hosted.frames()) {
                 (HostedSurfaceState::Live, Some(frames)) => frames.resume(),
                 (HostedSurfaceState::Frozen, Some(frames)) => frames.stop(),

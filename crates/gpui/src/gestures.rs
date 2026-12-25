@@ -518,7 +518,7 @@ const VELOCITY_MAX_SAMPLES: usize = 20;
 /// [`TouchEvent`] stream for one touch at a time and resolves it into either
 /// a tap or a pan, following the competition model described in the module
 /// docs. Pans continue into post-release momentum when the touch lifts at
-/// speed; the window drives that phase through [`Self::tick_momentum`].
+/// speed; the window drives that phase through [`Self::tick_momentum_at`].
 ///
 /// Taps are currently surfaced as synthesized mouse presses rather than
 /// [`ClickEvent::Touch`](crate::ClickEvent), which keeps every existing
@@ -586,6 +586,8 @@ struct ActiveTouch {
     /// Retained across stationary samples so prediction corrections cannot
     /// reverse a pan when integer browser coordinates repeat.
     last_movement: Point<Pixels>,
+    /// Samples at [`TouchEvent::timestamp`] when the platform reports it, at
+    /// dispatch time otherwise.
     velocity_tracker: VelocityTracker,
 }
 
@@ -635,22 +637,20 @@ impl TouchGestureRecognizer {
         event: &TouchEvent,
         now: Instant,
     ) -> SmallVec<[RecognizedTouchGesture; 2]> {
+        // When the contact was sampled, for velocity estimation: the
+        // platform's timestamp, clamped so a skewed clock cannot put a sample
+        // in the future. The rest of the state machine (long-press deadlines,
+        // tap timing, when momentum starts) runs on dispatch time.
+        let sampled_at = event.timestamp.map_or(now, |timestamp| timestamp.min(now));
         let mut recognized = SmallVec::new();
         match event.phase {
             TouchPhase::Started => {
-                let caught_fling = if let Some(momentum) = self.momentum.take() {
-                    recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
-                        momentum.position,
-                        Point::default(),
-                        TouchPhase::Ended,
-                    )));
-                    true
-                } else {
-                    false
-                };
+                let ended_fling = self.end_momentum();
+                let caught_fling = ended_fling.is_some();
+                recognized.extend(ended_fling);
                 if matches!(self.state, TouchGestureState::Idle) {
                     let mut velocity_tracker = VelocityTracker::default();
-                    velocity_tracker.push(now, event.position);
+                    velocity_tracker.push(sampled_at, event.position);
                     let touch = ActiveTouch {
                         id: event.id,
                         start_position: event.position,
@@ -690,7 +690,7 @@ impl TouchGestureRecognizer {
                     long_press_offered,
                     touch_drag_offered,
                 } if touch.id == event.id => {
-                    touch.velocity_tracker.push(now, event.position);
+                    touch.velocity_tracker.push(sampled_at, event.position);
                     touch.last_position = event.position;
                     let accumulated = event.position - touch.start_position;
                     if accumulated.magnitude() > f64::from(self.tuning.touch_slop) {
@@ -742,7 +742,7 @@ impl TouchGestureRecognizer {
                     if raw_delta != Point::default() {
                         touch.last_movement = raw_delta;
                     }
-                    touch.velocity_tracker.push(now, event.position);
+                    touch.velocity_tracker.push(sampled_at, event.position);
                     touch.last_position = event.position;
                     let mut target = event.predicted_position.unwrap_or(event.position);
                     let mut delta = target - touch.emitted_position;
@@ -840,7 +840,7 @@ impl TouchGestureRecognizer {
                             .velocity_tracker
                             .latest_sample_time()
                             .is_none_or(|latest| {
-                                now.duration_since(latest) > VELOCITY_ASSUME_STOPPED_GAP
+                                sampled_at.duration_since(latest) > VELOCITY_ASSUME_STOPPED_GAP
                             });
                     let mut velocity = if finger_stopped {
                         Point::default()
@@ -1027,14 +1027,21 @@ impl TouchGestureRecognizer {
         self.momentum.is_some()
     }
 
-    /// Advances post-fling momentum by one frame, returning the scroll step
-    /// to dispatch, or `None` when no momentum is in progress. The final step
-    /// carries [`TouchPhase::Ended`] to close the synthetic scroll stream.
-    pub(crate) fn tick_momentum(&mut self) -> Option<RecognizedTouchGesture> {
-        self.tick_momentum_at(Instant::now())
+    /// Stops the fling, returning the end of its scroll to dispatch, or `None`
+    /// when no momentum is in progress.
+    pub(crate) fn end_momentum(&mut self) -> Option<RecognizedTouchGesture> {
+        let momentum = self.momentum.take()?;
+        Some(RecognizedTouchGesture::Scroll(scroll_event(
+            momentum.position,
+            Point::default(),
+            TouchPhase::Ended,
+        )))
     }
 
-    fn tick_momentum_at(&mut self, now: Instant) -> Option<RecognizedTouchGesture> {
+    /// Advances post-fling momentum to `now`, returning the scroll step to
+    /// dispatch, or `None` when no momentum is in progress. The final step
+    /// carries [`TouchPhase::Ended`] to close the synthetic scroll stream.
+    pub(crate) fn tick_momentum_at(&mut self, now: Instant) -> Option<RecognizedTouchGesture> {
         let momentum = self.momentum.as_mut()?;
         let elapsed = now.duration_since(momentum.started_at);
         let distance = self
@@ -1088,7 +1095,12 @@ struct VelocityTracker {
 }
 
 impl VelocityTracker {
+    /// Records a sample. A time earlier than the newest sample's is taken as
+    /// the newest sample's, so sample times never run backwards.
     fn push(&mut self, time: Instant, position: Point<Pixels>) {
+        let time = self
+            .latest_sample_time()
+            .map_or(time, |latest| time.max(latest));
         self.samples.push_back((time, position));
         while self.samples.len() > VELOCITY_MAX_SAMPLES {
             self.samples.pop_front();
@@ -2087,6 +2099,76 @@ mod tests {
     }
 
     #[test]
+    fn release_velocity_follows_sample_times_not_arrival() {
+        // A finger moving steadily up at 1000 px/s, sampled every 16 ms. A
+        // slow frame held samples 2–5 back, and they arrived together once
+        // it ended: by arrival time the finger jumped 64 px in no time at all.
+        let start = Instant::now();
+        let sampled = |step: u64| start + Duration::from_millis(16 * step);
+        let event = |phase, step: u64| TouchEvent {
+            timestamp: Some(sampled(step)),
+            ..touch_event(TouchId(1), phase, 50., 400. - 16. * step as f32)
+        };
+        let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
+        recognizer.handle_event_at(&event(TouchPhase::Started, 0), sampled(0));
+        for step in 1..=6 {
+            let arrival = match step {
+                2..=5 => sampled(5) + Duration::from_millis(2),
+                _ => sampled(step) + Duration::from_millis(1),
+            };
+            recognizer.handle_event_at(&event(TouchPhase::Moved, step), arrival);
+        }
+        recognizer.handle_event_at(
+            &event(TouchPhase::Ended, 6),
+            sampled(6) + Duration::from_millis(2),
+        );
+
+        let momentum = recognizer.momentum.as_ref().expect("the release flings");
+        assert!(
+            (momentum.speed - 1000.).abs() < 10.,
+            "expected ≈1000 px/s, got {} px/s",
+            momentum.speed
+        );
+    }
+
+    #[test]
+    fn a_sample_stamped_before_the_newest_does_not_stop_a_fling() {
+        // A steady 1000 px/s pan whose last report repeats the newest
+        // position under an older timestamp. Taken at face value it would
+        // be the newest sample, and the release would look like it followed
+        // a pause.
+        let start = Instant::now();
+        let sampled = |step: u64| start + Duration::from_millis(16 * step);
+        let event = |phase, step: u64, timestamp| TouchEvent {
+            timestamp: Some(timestamp),
+            ..touch_event(TouchId(1), phase, 50., 400. - 16. * step as f32)
+        };
+        let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
+        recognizer.handle_event_at(&event(TouchPhase::Started, 0, sampled(0)), sampled(0));
+        for step in 1..=6 {
+            recognizer.handle_event_at(
+                &event(TouchPhase::Moved, step, sampled(step)),
+                sampled(step) + Duration::from_millis(1),
+            );
+        }
+        recognizer.handle_event_at(
+            &event(TouchPhase::Moved, 6, sampled(6) - Duration::from_millis(50)),
+            sampled(6) + Duration::from_millis(1),
+        );
+        recognizer.handle_event_at(
+            &event(TouchPhase::Ended, 6, sampled(6) + Duration::from_millis(1)),
+            sampled(6) + Duration::from_millis(2),
+        );
+
+        let momentum = recognizer.momentum.as_ref().expect("the release flings");
+        assert!(
+            (momentum.speed - 1000.).abs() < 10.,
+            "expected ≈1000 px/s, got {} px/s",
+            momentum.speed
+        );
+    }
+
+    #[test]
     fn samples_before_a_pause_do_not_contribute_velocity() {
         // Fast motion, then a hold longer than the stopped-finger gap, then
         // a slow nudge: only the motion after the pause describes the
@@ -2326,6 +2408,7 @@ mod tests {
             position: point(px(x), px(y)),
             predicted_position: None,
             force: None,
+            timestamp: None,
         }
     }
 }

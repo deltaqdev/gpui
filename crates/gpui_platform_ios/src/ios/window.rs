@@ -340,6 +340,9 @@ pub(crate) struct IosWindowState {
     /// Current modifiers
     modifiers: Cell<Modifiers>,
     renderer: Mutex<MetalRenderer>,
+    /// AccessKit's adapter on a host view under the Metal view, installed by
+    /// `a11y_init` (see `a11y.rs`).
+    a11y: RefCell<Option<super::a11y::IosA11y>>,
 }
 
 impl IosWindow {
@@ -548,6 +551,7 @@ impl IosWindow {
             mouse_position: Cell::new(Point::default()),
             modifiers: Cell::new(Modifiers::default()),
             renderer: Mutex::new(renderer),
+            a11y: RefCell::new(None),
         };
 
         Self {
@@ -661,6 +665,24 @@ impl IosWindowState {
         drew
     }
 
+    /// Draws a frame outside the frame loop, for the accessibility tree that comes with it.
+    pub(super) fn draw_for_accessibility(&self) {
+        self.request_frame_callback.with(|callback| {
+            callback(RequestFrameOptions {
+                require_presentation: true,
+                force_render: true,
+                ..Default::default()
+            });
+        });
+    }
+
+    /// Hides a frozen window's elements. Its picture can stay on screen under other content.
+    pub(super) fn set_accessibility_hidden(&self, hidden: bool) {
+        if let Some(a11y) = &*self.a11y.borrow() {
+            a11y.set_hidden(hidden);
+        }
+    }
+
     /// How much of the bottom of a hosted view the keyboard covers. Unlike a window, the
     /// view can end above the keyboard or be only partly behind it.
     fn keyboard_overlap(&self, hosted: &HostedView) -> f32 {
@@ -742,8 +764,8 @@ impl IosWindowState {
 
     /// Delivers a UIKit touch through GPUI's platform-neutral touch API.
     pub fn handle_touch(&self, touch: &UITouch, _event: Option<&UIEvent>) {
-        // GPUI timestamps delivery itself. Replaying UIKit's historical coalesced
-        // samples here would make them appear simultaneous and distort fling velocity.
+        // Only the newest sample is delivered; UIKit's coalesced samples are
+        // not replayed.
         let id = touch_id(touch);
         self.handle_touch_sample(touch, id);
     }
@@ -758,6 +780,7 @@ impl IosWindowState {
             position,
             predicted_position: None,
             force: touch_force(touch),
+            timestamp: touch_sampled_at(touch),
         };
         self.handle_keyboard_dismiss_touch(&event);
         self.input_callback
@@ -999,6 +1022,9 @@ impl IosWindowState {
         // Update the Metal layer's contentsScale so the drawable has the
         // correct pixel dimensions.
         self.view.layer().setContentsScale(scale);
+        if let Some(a11y) = &*self.a11y.borrow() {
+            a11y.set_scale(scale);
+        }
 
         let pixel_width = (width * new_scale) as i32;
         let pixel_height = (height * new_scale) as i32;
@@ -1318,6 +1344,29 @@ impl PlatformWindow for IosWindow {
 
     fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
         self.text_input_view.set_configuration(&configuration);
+    }
+
+    // GPUI calls `a11y_init` once, when it creates the window, and
+    // `a11y_tree_update` with every tree it builds (the bridge is in `a11y.rs`).
+    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+        // Drop the old adapter first: a view takes one adapter.
+        let previous = self.a11y.borrow_mut().take();
+        drop(previous);
+        let main_thread = main_thread_marker().expect("UIKit requires the main thread");
+        let installed = super::a11y::install(
+            &self.view,
+            Rc::downgrade(&self.state),
+            f64::from(self.scale_factor.get()),
+            callbacks,
+            main_thread,
+        );
+        *self.a11y.borrow_mut() = Some(installed);
+    }
+
+    fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
+        if let Some(a11y) = self.a11y.borrow().as_ref() {
+            a11y.update(tree_update);
+        }
     }
 }
 

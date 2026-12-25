@@ -1586,6 +1586,9 @@ pub struct Window {
     pub(crate) window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
     touch_gestures: TouchGestureRecognizer,
+    /// Whether the momentum step being dispatched moved a scroll container, or
+    /// `None` while no container took it.
+    momentum_step_moved: Option<bool>,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
@@ -2789,6 +2792,7 @@ impl Window {
                     .gestures()
                     .map_or_else(GestureTuning::default, |gestures| gestures.tuning()),
             ),
+            momentum_step_moved: None,
             touch_prediction_enabled: true,
             long_press_timer: None,
             long_press_capture: None,
@@ -6949,13 +6953,38 @@ impl Window {
 
     fn schedule_touch_momentum_tick(&mut self) {
         self.on_next_frame(|window, cx| {
-            if let Some(gesture) = window.touch_gestures.tick_momentum() {
-                window.dispatch_recognized_touch_gesture(gesture, cx);
-            }
+            window.tick_touch_momentum(Instant::now(), cx);
             if window.touch_gestures.has_momentum() {
                 window.schedule_touch_momentum_tick();
             }
         });
+    }
+
+    /// Steps the fling to `now`. Like `UIScrollView`'s, a fling ends once the
+    /// content it scrolls is at its end. Otherwise it would run on unseen, and the
+    /// next touch would catch it instead of tapping.
+    fn tick_touch_momentum(&mut self, now: Instant, cx: &mut App) {
+        let Some(step) = self.touch_gestures.tick_momentum_at(now) else {
+            return;
+        };
+        self.momentum_step_moved = None;
+        self.dispatch_recognized_touch_gesture(step, cx);
+        if self.momentum_step_moved.take() == Some(false)
+            && let Some(ended) = self.touch_gestures.end_momentum()
+        {
+            self.dispatch_recognized_touch_gesture(ended, cx);
+        }
+    }
+
+    /// Scroll containers report how far they moved for a scroll event that asked
+    /// for `delta`. Listeners that scroll by themselves don't have to: a fling
+    /// that no container took runs its whole course.
+    pub(crate) fn record_scroll(&mut self, delta: Pixels, moved: Pixels) {
+        // Shorter steps say nothing: rounding alone can swallow them.
+        if delta.abs() >= px(0.1) {
+            let moved = moved.abs() >= px(0.05);
+            *self.momentum_step_moved.get_or_insert(false) |= moved;
+        }
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
@@ -8924,6 +8953,7 @@ mod tests {
         time::Duration,
     };
 
+    use gpui_scheduler::Instant;
     use smallvec::SmallVec;
 
     use crate::executor::TaskExt as _;
@@ -8932,13 +8962,13 @@ mod tests {
         ContentMask, Context, Corners, CursorStyle, DevicePixels, DispatchPhase, DragMoveEvent,
         Empty, Entity, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent,
         FocusHandle, FontId, GlyphId, InputEvent as _, InteractiveElement as _, IntoElement,
-        KeyDownEvent, Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-        MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _, PlatformInput, Point, Render,
-        RenderGlyphParams, RenderImage, RenderSvgParams, RequestFrameOptions, ScaledPixels,
-        SharedString, StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState,
-        TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window,
-        WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
-        prelude::FluentBuilder as _, px, size,
+        KeyDownEvent, Keystroke, ListAlignment, ListState, LongPressEvent, MouseButton,
+        MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _,
+        PlatformInput, Point, Render, RenderGlyphParams, RenderImage, RenderSvgParams,
+        RequestFrameOptions, ScaledPixels, SharedString, StatefulInteractiveElement as _, Styled,
+        TestAppContext, ThermalState, TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline,
+        UnderlineStyle, Window, WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla,
+        list, point, prelude::FluentBuilder as _, px, size,
     };
 
     #[gpui::test]
@@ -10956,6 +10986,119 @@ mod tests {
         assert_eq!(phases.borrow().as_slice(), [TouchPhase::Started]);
     }
 
+    /// A page that is one scroll container over 1,000 px of buttons.
+    struct FlingPage {
+        list: Option<ListState>,
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for FlingPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            let row = move |index: usize| {
+                let clicks = clicks.clone();
+                div()
+                    .id(index)
+                    .h(px(100.))
+                    .w_full()
+                    .flex_none()
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+            };
+            match &self.list {
+                Some(state) => list(state.clone(), move |index, _, _| {
+                    row(index).into_any_element()
+                })
+                .size_full()
+                .into_any_element(),
+                None => div()
+                    .id("page")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .children((0..10).map(row))
+                    .into_any_element(),
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_fling_ends_at_the_end_of_the_content(cx: &mut TestAppContext) {
+        for with_list in [false, true] {
+            let clicks = Rc::new(Cell::new(0));
+            let state = ListState::new(10, ListAlignment::Top, px(1000.));
+            let window = cx.open_window(size(px(200.), px(300.)), {
+                let clicks = clicks.clone();
+                move |_, _| FlingPage {
+                    list: with_list.then_some(state),
+                    clicks,
+                }
+            });
+            let touch = |cx: &mut TestAppContext, phase, y: f32, timestamp| {
+                cx.update_window(window.into(), |_, window, cx| {
+                    let event = TouchEvent {
+                        id: TouchId(1),
+                        phase,
+                        position: point(px(100.), px(y)),
+                        predicted_position: None,
+                        force: None,
+                        timestamp,
+                    };
+                    window.dispatch_event(event.to_platform_input(), cx);
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+            };
+            // 2,000 px per second, on the touch's own clock.
+            let flick = |cx: &mut TestAppContext, step: f32| {
+                let released = Instant::now();
+                let at = |n: u64| Some(released - Duration::from_millis(50 - 10 * n));
+                touch(cx, TouchPhase::Started, 150., at(0));
+                for n in 1..=5 {
+                    touch(cx, TouchPhase::Moved, 150. + step * n as f32, at(n));
+                }
+                touch(cx, TouchPhase::Ended, 150. + step * 5., at(5));
+                released
+            };
+            // The fling runs on from `start`, a frame at a time.
+            let ticks = |cx: &mut TestAppContext, start: Instant| {
+                (1..1000)
+                    .take_while(|n| {
+                        cx.update_window(window.into(), |_, window, cx| {
+                            window.tick_touch_momentum(
+                                start + Duration::from_millis(1000 + 16 * n),
+                                cx,
+                            );
+                            window.draw(cx).clear(cx);
+                            window.touch_gestures.has_momentum()
+                        })
+                        .unwrap()
+                    })
+                    .count()
+            };
+
+            // Pulling down at the top scrolls nothing.
+            let start = flick(cx, 20.);
+            assert_eq!(ticks(cx, start), 0, "list: {with_list}");
+            touch(cx, TouchPhase::Started, 150., None);
+            touch(cx, TouchPhase::Ended, 150., None);
+            assert_eq!(clicks.get(), 1, "list: {with_list}");
+
+            // Up to the bottom, 700 px down.
+            let start = flick(cx, -20.);
+            cx.update_window(window.into(), |_, window, cx| {
+                window.tick_touch_momentum(start + Duration::from_millis(100), cx);
+                assert!(window.touch_gestures.has_momentum(), "list: {with_list}");
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            assert!(ticks(cx, start) <= 2, "list: {with_list}");
+            touch(cx, TouchPhase::Started, 150., None);
+            touch(cx, TouchPhase::Ended, 150., None);
+            assert_eq!(clicks.get(), 2, "list: {with_list}");
+        }
+    }
+
     #[gpui::test]
     fn resolved_touch_cancels_scheduled_long_press(cx: &mut TestAppContext) {
         for (phase, position) in [
@@ -11675,6 +11818,7 @@ mod tests {
                         position: point(px(x), px(0.)),
                         predicted_position: None,
                         force: None,
+                        timestamp: None,
                     }
                     .to_platform_input(),
                     cx,

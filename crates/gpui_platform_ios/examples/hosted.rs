@@ -8,11 +8,12 @@
 mod app {
     use gpui::{
         App, Application, ApplicationHandle, Bounds, Context, ElementInputHandler, Entity,
-        EntityInputHandler, FocusHandle, Pixels, Point, UTF16Selection, UniformListScrollHandle,
-        Window, WindowAppearance, WindowHandle, WindowKind, WindowOptions, canvas, div,
+        EntityInputHandler, FocusHandle, Pixels, Point, Role, UTF16Selection,
+        UniformListScrollHandle, Window, WindowAppearance, WindowHandle, WindowKind, WindowOptions,
+        canvas, div,
         hosted::{HostedAttach, HostedSurfaceState, HostedTarget, PlatformHostedSurface},
         prelude::*,
-        px, rgb, uniform_list,
+        px, rgb, text, uniform_list,
     };
     use gpui_platform_ios::IosPlatform;
     use objc2::{
@@ -96,6 +97,8 @@ mod app {
                     .bg(rgb(0x246bfd))
                     .active(|style| style.bg(rgb(0xd62828)))
                     .text_color(rgb(0xffffff))
+                    .role(Role::Button)
+                    .aria_label(label.clone())
                     .child(label)
             };
             let insets = window.insets();
@@ -119,7 +122,7 @@ mod app {
                 .text_color(rgb(foreground))
                 .border(px(4.))
                 .border_color(rgb(0xffb703))
-                .child(div().px_3().text_2xl().child(self.name.clone()))
+                .child(div().px_3().text_2xl().child(text!(self.name.clone())))
                 .child(
                     div()
                         .px_3()
@@ -188,6 +191,8 @@ mod app {
                                         .bg(rgb(row))
                                         .active(|style| style.bg(rgb(0xd62828)))
                                         .on_click(|_, _, _| {})
+                                        .role(Role::Button)
+                                        .aria_label(format!("Row {index}"))
                                         .child(format!("Row {index}")),
                                 )
                             })

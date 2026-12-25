@@ -548,6 +548,9 @@ fn prepaint_view(
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
+                    // The accessibility tree is built anew each frame, in prepaint and
+                    // paint. A replayed view would be missing from it.
+                    && !window.a11y.is_active()
                 {
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
@@ -664,4 +667,55 @@ fn paint_component(
     window.with_id(ElementId::Name(name.into()), |window| {
         element.as_mut().unwrap().paint(window, cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+        Render, StatefulInteractiveElement as _, StyleRefinement, Styled as _, TestAppContext,
+        Window, div, px,
+    };
+    use accesskit::Role;
+
+    struct Parent(Entity<Child>);
+    struct Child;
+
+    impl Render for Parent {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                self.0
+                    .clone()
+                    .cached(StyleRefinement::default().size_full()),
+            )
+        }
+    }
+
+    impl Render for Child {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("save")
+                .size(px(50.))
+                .role(Role::Button)
+                .aria_label("Save")
+                .on_click(|_, _, _| {})
+        }
+    }
+
+    #[gpui::test]
+    fn cached_views_stay_in_the_accessibility_tree(cx: &mut TestAppContext) {
+        let (parent, cx) = cx.add_window_view(|_, cx| Parent(cx.new(|_| Child)));
+        cx.simulate_accessibility_activation();
+        let has_button = |window: &mut Window, _: &mut crate::App| {
+            window
+                .debug_a11y_tree_json()
+                .is_some_and(|tree| tree.contains("Save"))
+        };
+        assert!(cx.update(has_button));
+
+        // Only the parent is dirty, so the child would replay its last frame.
+        parent.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(cx.update(has_button));
+    }
 }
