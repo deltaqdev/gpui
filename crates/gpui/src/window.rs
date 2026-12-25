@@ -2382,11 +2382,12 @@ impl Window {
                     return;
                 }
 
-                let pending_next_frame_callbacks = next_frame_callbacks.take();
-                if !pending_next_frame_callbacks.is_empty() {
+                if has_next_frame_callbacks {
                     handle
                         .update(&mut cx, |_, window, cx| {
-                            for callback in pending_next_frame_callbacks {
+                            // Taken only once the update runs: it fails while the application
+                            // is already borrowed, and the next frame then runs them.
+                            for callback in window.next_frame_callbacks.take() {
                                 callback(window, cx);
                             }
                         })
@@ -10406,6 +10407,34 @@ mod tests {
             test_window.frame_wake_count() > baseline || callback_ran.get(),
             "a frame request with pending next-frame callbacks must either run them or re-arm the frame source"
         );
+    }
+
+    /// Native code can ask for a frame while the application is being updated, such as when an
+    /// update lays out a native view. That frame fails, but its callbacks must run in the next.
+    #[gpui::test]
+    fn test_next_frame_callbacks_survive_a_frame_during_an_update(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        let test_window = cx.test_window(window.into());
+        let request = RequestFrameOptions {
+            require_presentation: true,
+            ..Default::default()
+        };
+
+        let callback_ran = Rc::new(Cell::new(false));
+        window
+            .update(cx, {
+                let callback_ran = callback_ran.clone();
+                let test_window = test_window.clone();
+                move |_, window, _| {
+                    window.on_next_frame(move |_, _| callback_ran.set(true));
+                    test_window.simulate_frame_request(request);
+                }
+            })
+            .unwrap();
+        assert!(!callback_ran.get());
+
+        test_window.simulate_frame_request(request);
+        assert!(callback_ran.get());
     }
 
     #[gpui::test]

@@ -313,6 +313,11 @@ pub(crate) struct IosWindowState {
     input_handler: CallbackSlot<PlatformInputHandler>,
     request_frame_callback: CallbackSlot<Box<dyn FnMut(RequestFrameOptions)>>,
     force_next_frame: Cell<bool>,
+    /// Whether GPUI read the size since the last resize was delivered.
+    size_read: Cell<bool>,
+    /// Whether a resize has to be delivered again. UIKit can lay the view out while GPUI is
+    /// being updated, and GPUI cannot take the new size then.
+    resize_missed: Cell<bool>,
     /// Callback for input events
     input_callback: CallbackSlot<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     /// Callback for active status changes
@@ -539,6 +544,8 @@ impl IosWindow {
             input_handler: CallbackSlot::default(),
             request_frame_callback: CallbackSlot::default(),
             force_next_frame: Cell::new(true),
+            size_read: Cell::new(false),
+            resize_missed: Cell::new(false),
             input_callback: CallbackSlot::default(),
             active_status_callback: CallbackSlot::default(),
             visibility: Cell::new(WindowVisibility::Visible),
@@ -664,6 +671,9 @@ impl IosWindowState {
             return false;
         };
         hosted.drew.set(false);
+        if self.resize_missed.get() {
+            self.deliver_resize();
+        }
         {
             // A frame presented at once, while an earlier one waits for its transaction to
             // commit, leaves the layer empty. So the layer stays in that mode until the next
@@ -683,8 +693,11 @@ impl IosWindowState {
         let drew = hosted.drew.get();
         if drew {
             self.force_next_frame.set(false);
-        } else if force {
+        } else {
             self.force_next_frame.set(true);
+            if let Some(frames) = hosted.frames() {
+                frames.wake();
+            }
         }
         drew
     }
@@ -972,6 +985,9 @@ impl IosWindowState {
     }
 
     pub(super) fn request_frame(&self) {
+        if self.resize_missed.get() {
+            self.deliver_resize();
+        }
         self.request_frame_callback.with(|callback| {
             let force_render = self.force_next_frame.replace(false);
             callback(RequestFrameOptions {
@@ -1127,8 +1143,18 @@ impl IosWindowState {
             .lock()
             .update_drawable_size(size(DevicePixels(pixel_width), DevicePixels(pixel_height)));
 
+        self.deliver_resize();
+    }
+
+    fn deliver_resize(&self) {
+        self.size_read.set(false);
         self.resize_callback
-            .with(|callback| callback(new_size, new_scale));
+            .with(|callback| callback(self.bounds.get().size, self.scale_factor.get()));
+        let missed = !self.size_read.get();
+        self.resize_missed.set(missed);
+        if missed {
+            self.force_next_frame.set(true);
+        }
     }
 }
 
@@ -1245,6 +1271,7 @@ impl PlatformWindow for IosWindow {
     }
 
     fn content_size(&self) -> Size<Pixels> {
+        self.size_read.set(true);
         self.bounds.get().size
     }
 

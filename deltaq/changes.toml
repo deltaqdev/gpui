@@ -246,6 +246,17 @@ files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/elements/list.rs", 
 status = "tracking"
 
 [[change]]
+name = "frames-during-updates"
+kind = "own"
+summary = "gpui: Callbacks from `Window::on_next_frame` run in the next frame when the system asks for one while the application is being updated. Before, they were lost, which ended a fling. gpui_platform_ios: A hosted view that UIKit lays out during an update takes its new size right after it."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/window.rs", "crates/gpui_platform_ios/examples/hosted.rs", "crates/gpui_platform_ios/src/ios/window.rs"]
+status = "tracking"
+
+[[change]]
 name = "long-present-warning"
 kind = "own"
 summary = "gpui_platform_apple: On iOS, a log warning names the Metal call that held up a frame for more than 100 ms."

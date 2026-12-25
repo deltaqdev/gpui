@@ -509,6 +509,19 @@ mod app {
                         UIUserInterfaceStyle::Unspecified
                     });
                 }
+                if std::env::var_os("HOSTED_EXAMPLE_LAYOUT_IN_UPDATE").is_some() {
+                    // Not advised: GPUI can take the new size only once the update is over.
+                    GPUI.with(|gpui| {
+                        let (app, _) = gpui.get().expect("GPUI outlives its screens");
+                        app.update(|_| {
+                            self.place();
+                            if let Some(view) = self.view() {
+                                view.layoutIfNeeded();
+                            }
+                        });
+                    });
+                    return;
+                }
                 let this: *const Self = self;
                 let animations = block2::RcBlock::new(move || {
                     // SAFETY: UIKit runs the block before `animateWithDuration:` returns.
