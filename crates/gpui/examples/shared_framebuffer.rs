@@ -1,6 +1,9 @@
 //! BGRA framebuffers shared through IOSurface: a producer thread writes them in
 //! place and three `surface` elements show them, without copying the pixels.
 //!
+//! The producer can also be another process: it sends its IOSurface over XPC or
+//! a Mach port, and `CVPixelBufferCreateWithIOSurface` wraps it for `surface`.
+//!
 //! The mode button switches between three buffers in rotation and one buffer,
 //! which tears because the GPU reads while the producer writes.
 
