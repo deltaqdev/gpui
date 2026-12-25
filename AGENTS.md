@@ -86,8 +86,17 @@ it differs from the rules above, it wins.
   upstream. Open pull requests with
   `gh pr create --repo deltaqdev/gpui --base rexa`. Never open one against
   zed-industries/gpui.
+- Pass `--repo deltaqdev/gpui` to `gh pr`, `gh issue` and `gh run`. Without it,
+  they can act on upstream.
 - Record each change in `deltaq/changes.toml` in the same pull request.
-  `RELEASE_NOTES.md` stays identical to upstream; put its line in the entry's
-  `summary` instead.
+  `RELEASE_NOTES.md` and `release_notes/` stay identical to upstream: don't add
+  a note there, put it in the entry's `summary` instead.
+- When `deltaq/changes.toml` conflicts, keep both entries. Merge `rexa` into the
+  branch rather than rebasing.
+- Fork-only files live in `deltaq/`, `.agents/skills/deltaq-*` and this section.
+  Don't create them anywhere else.
+- In `.agents/skills/`, use only the `deltaq-` skills, `gpui-test` and
+  `gpui-bench`. The others are upstream's, and some act on zed-industries/gpui,
+  like `merge`. Give new skills the `deltaq-` prefix.
 - Fork CI runs only the docs checks. Run the tests yourself, list them in the
   pull request, and name the platforms you did not build.

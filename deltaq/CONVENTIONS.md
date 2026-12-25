@@ -4,8 +4,8 @@ This repository is [zed-industries/gpui](https://github.com/zed-industries/gpui)
 plus the changes DeltaQ products need before upstream ships them, or that
 upstream won't take.
 
-Fork-specific files live under `deltaq/`, which upstream never has, and in the
-"This fork" section at the end of `AGENTS.md`.
+Fork-specific files live under `deltaq/` and `.agents/skills/deltaq-*`, which
+upstream never has, and in the "This fork" section at the end of `AGENTS.md`.
 
 ## The one rule
 
@@ -32,6 +32,7 @@ Append an entry to `deltaq/changes.toml` in the same pull request as the
 change. The fields are described at the top of that file.
 
 - `summary` is the line `RELEASE_NOTES.md` would get. Leave `RELEASE_NOTES.md`
+  and `release_notes/`, where newer upstream versions keep their notes,
   identical to upstream, so syncs never conflict there. The pull request
   template's release-notes checkbox means this entry.
 - `files` lists every upstream path the change touches. Syncs conflict only
