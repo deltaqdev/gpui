@@ -1,5 +1,5 @@
-//! IOSurface-backed BGRA framebuffers written in place by a producer thread and
-//! shown by three `surface` elements, without copying the pixels.
+//! BGRA framebuffers shared through IOSurface: a producer thread writes them in
+//! place and three `surface` elements show them, without copying the pixels.
 //!
 //! The mode button switches between three buffers in rotation and one buffer,
 //! which tears because the GPU reads while the producer writes.
@@ -15,7 +15,7 @@ fn main() {
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
-    eprintln!("The surface_framebuffer example is only available on macOS.");
+    eprintln!("The shared_framebuffer example is only available on macOS.");
 }
 
 #[cfg(target_os = "macos")]
