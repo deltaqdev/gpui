@@ -134,6 +134,9 @@ pub struct GestureTuning {
     /// Minimum release velocity, in pixels per second, required to start
     /// scroll momentum.
     pub min_fling_velocity: f32,
+    /// Whether touches can pull scrolled content past its ends, from where it
+    /// springs back. Mice, trackpads and content that fits never do.
+    pub bounces: bool,
 }
 
 impl Default for GestureTuning {
@@ -145,6 +148,7 @@ impl Default for GestureTuning {
             long_press_duration: Duration::from_millis(500),
             scroll_physics: ScrollPhysics::ios(),
             min_fling_velocity: 50.,
+            bounces: false,
         }
     }
 }
@@ -542,8 +546,8 @@ pub(crate) struct TouchGestureRecognizer {
     state: TouchGestureState,
     momentum: Option<Momentum>,
     last_tap: Option<CompletedTap>,
-    /// Whether the next touch lands beside what the fling scrolls.
-    misses_fling: bool,
+    /// Whether the next touch lands on content that moves, where that is known.
+    next_touch_catches: Option<bool>,
 }
 
 /// A semantic event recognized from raw touches, ready to dispatch through
@@ -636,13 +640,38 @@ impl TouchGestureRecognizer {
             state: TouchGestureState::Idle,
             momentum: None,
             last_tap: None,
-            misses_fling: false,
+            next_touch_catches: None,
         }
     }
 
-    /// Makes the touch that starts next end the fling without catching it, so that it can tap.
-    pub(crate) fn miss_fling(&mut self) {
-        self.misses_fling = true;
+    pub(crate) fn bounces(&self) -> bool {
+        self.tuning.bounces
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_bounces(&mut self, bounces: bool) {
+        self.tuning.bounces = bounces;
+    }
+
+    /// Whether the touch that starts next stops moving content, and so cannot tap. Unless this is
+    /// called, it does so if there is a fling.
+    pub(crate) fn set_next_touch_catches(&mut self, catches: bool) {
+        self.next_touch_catches = Some(catches);
+    }
+
+    /// The velocity of the fling, in pixels per second.
+    pub(crate) fn momentum_velocity_at(&self, now: Instant) -> Point<Pixels> {
+        const INTERVAL: Duration = Duration::from_millis(1);
+        let Some(momentum) = self.momentum.as_ref() else {
+            return Point::default();
+        };
+        let elapsed = now.saturating_duration_since(momentum.started_at);
+        let distance = |elapsed| {
+            let physics = self.tuning.scroll_physics;
+            physics.fling_distance(momentum.speed, elapsed)
+        };
+        let speed = (distance(elapsed + INTERVAL) - distance(elapsed)) / INTERVAL.as_secs_f32();
+        momentum.direction.map(|direction| px(direction * speed))
     }
 
     pub(crate) fn handle_event(
@@ -666,8 +695,10 @@ impl TouchGestureRecognizer {
         match event.phase {
             TouchPhase::Started => {
                 let ended_fling = self.end_momentum();
-                let missed_fling = mem::take(&mut self.misses_fling);
-                let caught_fling = ended_fling.is_some() && !missed_fling;
+                let caught_fling = self
+                    .next_touch_catches
+                    .take()
+                    .unwrap_or(ended_fling.is_some());
                 recognized.extend(ended_fling);
                 if matches!(self.state, TouchGestureState::Idle) {
                     let mut velocity_tracker = VelocityTracker::default();

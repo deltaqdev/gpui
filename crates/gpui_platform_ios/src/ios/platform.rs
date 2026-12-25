@@ -18,10 +18,10 @@ use futures::{
 };
 use gpui::{
     Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem, CursorStyle,
-    DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, PathPromptOptions, Platform,
-    PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, PowerMode, Result, Task, ThermalState, WindowAppearance, WindowKind,
-    WindowParams,
+    DummyKeyboardMapper, ForegroundExecutor, GestureTuning, Keymap, Menu, MenuItem,
+    PathPromptOptions, Platform, PlatformDisplay, PlatformGestures, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, PowerMode, Result, Task,
+    ThermalState, WindowAppearance, WindowKind, WindowParams,
 };
 use gpui_platform_apple::{
     AppleDispatcher, keychain, main_thread_marker, metal_renderer,
@@ -47,6 +47,17 @@ use std::{
 };
 
 pub struct IosPlatform(Rc<IosPlatformState>);
+
+struct IosGestures;
+
+impl PlatformGestures for IosGestures {
+    fn tuning(&self) -> GestureTuning {
+        GestureTuning {
+            bounces: true,
+            ..GestureTuning::default()
+        }
+    }
+}
 
 pub(crate) struct IosPlatformState {
     pub(super) application: IosApplicationState,
@@ -512,6 +523,10 @@ impl Platform for IosPlatform {
 
     fn on_keyboard_layout_change(&self, _callback: Box<dyn FnMut()>) {
         // iOS handles keyboard layout changes differently
+    }
+
+    fn gestures(&self) -> Option<Rc<dyn PlatformGestures>> {
+        Some(Rc::new(IosGestures))
     }
 
     fn thermal_state(&self) -> ThermalState {

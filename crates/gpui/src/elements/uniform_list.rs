@@ -379,6 +379,7 @@ impl Element for UniformList {
             handle.deferred_scroll_to_item.take()
         });
 
+        let overscroll = self.interactivity.overscroll();
         self.interactivity.prepaint(
             global_id,
             inspector_id,
@@ -498,7 +499,8 @@ impl Element for UniformList {
                         for (mut item, ix) in items.into_iter().zip(visible_range.clone()) {
                             let item_top = item_height_f64 * ix as f64 - scroll_top;
                             let item_origin = padded_bounds.origin
-                                + point(scroll_offset.x, Pixels::from(item_top));
+                                + point(scroll_offset.x, Pixels::from(item_top))
+                                + overscroll;
 
                             let available_width = if can_scroll_horizontally {
                                 padded_bounds.size.width + scroll_offset.x.abs()
@@ -514,8 +516,10 @@ impl Element for UniformList {
                             frame_state.items.push(item);
                         }
 
-                        let bounds =
-                            Bounds::new(padded_bounds.origin + scroll_offset, padded_bounds.size);
+                        let bounds = Bounds::new(
+                            padded_bounds.origin + scroll_offset + overscroll,
+                            padded_bounds.size,
+                        );
                         for decoration in &self.decorations {
                             let mut decoration = decoration.as_ref().compute(
                                 visible_range.clone(),

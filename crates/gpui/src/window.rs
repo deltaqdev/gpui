@@ -72,6 +72,7 @@ use uuid::Uuid;
 
 pub(crate) mod a11y;
 mod native_view;
+mod overscroll;
 mod prompts;
 
 pub use a11y::A11ySubtreeBuilder;
@@ -1627,6 +1628,11 @@ pub struct Window {
     touch_scrollers: SmallVec<[(ScrollerKey, HitboxId); 1]>,
     /// How far momentum ran since anything last reacted to it.
     idle_momentum_distance: f64,
+    /// The container that touches pulled past its end, until it is back.
+    overscroll: Option<overscroll::Overscroll>,
+    /// The innermost container that received the current scroll step.
+    overscroll_offer: Option<overscroll::Overscroll>,
+    overscroll_tick_scheduled: bool,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     touch_press: Option<TouchPress>,
@@ -2834,6 +2840,9 @@ impl Window {
             momentum_step_moved: None,
             touch_scrollers: SmallVec::new(),
             idle_momentum_distance: 0.,
+            overscroll: None,
+            overscroll_offer: None,
+            overscroll_tick_scheduled: false,
             touch_prediction_enabled: true,
             long_press_timer: None,
             touch_press: None,
@@ -6906,16 +6915,18 @@ impl Window {
         if !self.touch_prediction_enabled {
             event.predicted_position = None;
         }
-        if event.phase == crate::TouchPhase::Started
-            && self.touch_gestures.has_momentum()
-            && !self.touch_scrollers.is_empty()
-        {
-            // Only a touch on what the fling scrolls catches it. One beside it, or on something
-            // that floats over it, is a touch like any other.
+        if event.phase == crate::TouchPhase::Started {
+            // Only a touch on content that moves catches it. One beside it, or on something that
+            // floats over it, is a touch like any other.
             let hit_test = self.rendered_frame.hit_test(event.position);
             let mut scrollers = self.touch_scrollers.iter();
-            if !scrollers.any(|(_, hitbox)| hit_test.ids.contains(hitbox)) {
-                self.touch_gestures.miss_fling();
+            if self.touch_catches_overscroll(&hit_test) {
+                self.touch_gestures.set_next_touch_catches(true);
+            } else if self.touch_gestures.has_momentum()
+                && !self.touch_scrollers.is_empty()
+                && !scrollers.any(|(_, hitbox)| hit_test.ids.contains(hitbox))
+            {
+                self.touch_gestures.set_next_touch_catches(false);
             }
         }
         let recognized_gestures = self.touch_gestures.handle_event(&event);
@@ -6976,7 +6987,7 @@ impl Window {
                     self.touch_scrollers.clear();
                 }
                 cx.propagate_event = true;
-                self.dispatch_mouse_event(&scroll_wheel, cx);
+                self.dispatch_touch_scroll(scroll_wheel, cx);
             }
             RecognizedTouchGesture::Tap { down, up } => {
                 self.mouse_position = up.position;
@@ -7124,8 +7135,15 @@ impl Window {
             self.idle_momentum_distance += distance;
             container_moved.is_some() || self.idle_momentum_distance >= MAX_IDLE_MOMENTUM_DISTANCE
         };
-        if ends && let Some(ended) = self.touch_gestures.end_momentum() {
-            self.dispatch_recognized_touch_gesture(ended, cx);
+        if ends {
+            let velocity = self.touch_gestures.momentum_velocity_at(now).y;
+            let overscroll = self.overscroll_offer.take();
+            if let Some(ended) = self.touch_gestures.end_momentum() {
+                self.dispatch_recognized_touch_gesture(ended, cx);
+            }
+            if let Some(overscroll) = overscroll {
+                self.bounce(overscroll, velocity, cx);
+            }
         }
     }
 
@@ -7157,6 +7175,9 @@ impl Window {
             if *key == scroller {
                 *id = hitbox;
             }
+        }
+        if let Some(overscroll) = self.overscroll.as_mut() {
+            overscroll.update_hitbox(scroller, hitbox);
         }
     }
 

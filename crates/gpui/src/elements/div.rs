@@ -2151,6 +2151,7 @@ impl Element for Div {
             (child_max - child_min).into()
         };
 
+        let overscroll = self.interactivity.overscroll();
         self.interactivity.prepaint(
             global_id,
             inspector_id,
@@ -2165,7 +2166,7 @@ impl Element for Div {
                 }
 
                 window.with_image_cache(image_cache, |window| {
-                    window.with_element_offset(scroll_offset, |window| {
+                    window.with_element_offset(scroll_offset + overscroll, |window| {
                         if let Some(order_fn) = &self.prepaint_order_fn {
                             let order = order_fn(window, cx);
                             for idx in order {
@@ -2276,6 +2277,8 @@ pub struct Interactivity {
     /// How far the content can scroll, measured in prepaint.
     pub(crate) scroll_max: Cell<Point<Pixels>>,
     pub(crate) ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
+    /// How far a touch pulls the content past its end.
+    pub(crate) overscroll: Option<Rc<Cell<Pixels>>>,
     pub(crate) group: Option<SharedString>,
     /// The base style of the element, before any modifications are applied
     /// by focus, active, etc.
@@ -2404,6 +2407,7 @@ impl Interactivity {
                     let scroll_handle_state = scroll_handle.0.borrow();
                     self.scroll_offset = Some(scroll_handle_state.offset.clone());
                     self.ongoing_scroll = Some(scroll_handle_state.ongoing_scroll.clone());
+                    self.overscroll = Some(scroll_handle_state.overscroll.clone());
                 } else if (self.base_style.overflow.x == Some(Overflow::Scroll)
                     || self.base_style.overflow.y == Some(Overflow::Scroll))
                     && let Some(element_state) = element_state.as_mut()
@@ -2418,6 +2422,12 @@ impl Interactivity {
                         element_state
                             .ongoing_scroll
                             .get_or_insert_with(|| Rc::new(RefCell::new(OngoingScroll::default())))
+                            .clone(),
+                    );
+                    self.overscroll = Some(
+                        element_state
+                            .overscroll
+                            .get_or_insert_with(Rc::default)
                             .clone(),
                     );
                 }
@@ -2577,6 +2587,11 @@ impl Interactivity {
             || !self.drag_over_styles.is_empty()
             || self.tooltip_builder.is_some()
             || window.is_inspector_picking(cx)
+    }
+
+    pub(crate) fn overscroll(&self) -> Point<Pixels> {
+        let distance = self.overscroll.as_ref().map(|distance| distance.get());
+        point(px(0.), distance.unwrap_or_default())
     }
 
     fn clamp_scroll_position(
@@ -3555,6 +3570,7 @@ impl Interactivity {
     ) {
         if let Some(scroll_offset) = self.scroll_offset.clone() {
             let ongoing_scroll = self.ongoing_scroll.clone();
+            let overscroll = self.overscroll.clone();
             let overflow = style.overflow;
             let allow_concurrent_scroll = style.allow_concurrent_scroll;
             let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
@@ -3614,6 +3630,19 @@ impl Interactivity {
                         )
                     };
                     let moved = clamp(*scroll_offset) - clamp(old_scroll_offset);
+                    if overflow.y == Overflow::Scroll
+                        && scroll_max.y > px(0.)
+                        && let Some(overscroll) = &overscroll
+                        && window.offer_overscroll(
+                            event,
+                            overscroll,
+                            hitbox.bounds,
+                            (scroller, hitbox.id),
+                            current_view,
+                        )
+                    {
+                        *scroll_offset = clamp(*scroll_offset);
+                    }
                     if scroll_max != Point::default() {
                         window.record_scroll(
                             scroller,
@@ -3868,6 +3897,7 @@ pub struct InteractiveElementState {
     pub(crate) pending_keyboard_down: Option<Rc<RefCell<Option<u64>>>>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
+    overscroll: Option<Rc<Cell<Pixels>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
     /// The bounds of the element's hitbox in the latest prepaint, used to check whether a pending
     /// or visible tooltip is still hovered after the element has moved.
@@ -4471,6 +4501,7 @@ impl ScrollAnchor {
 struct ScrollHandleState {
     offset: Rc<RefCell<Point<Pixels>>>,
     ongoing_scroll: Rc<RefCell<OngoingScroll>>,
+    overscroll: Rc<Cell<Pixels>>,
     bounds: Bounds<Pixels>,
     max_offset: Point<Pixels>,
     child_bounds: Vec<Bounds<Pixels>>,

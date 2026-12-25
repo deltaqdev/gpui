@@ -244,3 +244,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/elements/list.rs", "crates/gpui/src/gestures.rs", "crates/gpui/src/window.rs"]
 status = "tracking"
+
+[[change]]
+name = "rubber-band-scrolling"
+kind = "own"
+summary = "gpui: On iOS, touches pull `list`, `uniform_list` and vertically scrolling elements past their ends, from where they spring back, and a fling that reaches an end bounces. Scroll offsets stay within the content. Platforms turn it on with `GestureTuning::bounces`."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/elements/list.rs", "crates/gpui/src/elements/uniform_list.rs", "crates/gpui/src/gestures.rs", "crates/gpui/src/window.rs", "crates/gpui/src/window/overscroll.rs", "crates/gpui_platform_ios/src/ios/platform.rs"]
+status = "tracking"

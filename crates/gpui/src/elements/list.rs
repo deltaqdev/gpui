@@ -15,7 +15,12 @@ use crate::{
     Window, point, px, size,
 };
 use refineable::Refineable as _;
-use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    ops::Range,
+    rc::Rc,
+};
 use sum_tree::{Bias, SumTree};
 
 type RenderItemFn = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static;
@@ -72,6 +77,8 @@ struct StateInner {
     measuring_behavior: ListMeasuringBehavior,
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     follow_state: FollowState,
+    /// How far a touch pulls the content past its end.
+    overscroll: Rc<Cell<Pixels>>,
 }
 
 #[derive(Clone, Copy)]
@@ -322,6 +329,7 @@ impl ListState {
             measuring_behavior: ListMeasuringBehavior::default(),
             item_measurement_ready: None,
             follow_state: FollowState::default(),
+            overscroll: Rc::default(),
         })))
     }
 
@@ -857,6 +865,11 @@ impl StateInner {
         scroll_top.item_ix..cursor.start().count + 1
     }
 
+    fn scroll_max(&self, height: Pixels) -> Pixels {
+        let padding = self.last_padding.unwrap_or_default();
+        (self.items.summary().height + padding.top + padding.bottom - height).max(px(0.))
+    }
+
     fn scroll(
         &mut self,
         scroll_top: &mut ListOffset,
@@ -874,9 +887,7 @@ impl StateInner {
             return;
         }
 
-        let padding = self.last_padding.unwrap_or_default();
-        let scroll_max =
-            (self.items.summary().height + padding.top + padding.bottom - height).max(px(0.));
+        let scroll_max = self.scroll_max(height);
         let old_scroll_top = self.scroll_top(scroll_top).clamp(px(0.), scroll_max);
         let new_scroll_top = (old_scroll_top - delta).clamp(px(0.), scroll_max);
         if scroll_max > px(0.) {
@@ -1295,16 +1306,19 @@ impl StateInner {
 
             // Only paint the visible items, if there is actually any space for them (taking padding into account)
             if bounds.size.height > padding.top + padding.bottom {
+                let overscroll = point(px(0.), self.overscroll.get());
                 let mut item_origin = bounds.origin + Point::new(padding.left, padding.top);
                 item_origin.y -= layout_response.scroll_top.offset_in_item;
                 for item in &mut layout_response.item_layouts {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        item.element.prepaint_at(item_origin, window, cx);
+                        item.element
+                            .prepaint_at(item_origin + overscroll, window, cx);
                     });
 
-                    if let Some(autoscroll_bounds) = window.take_autoscroll()
+                    if let Some(mut autoscroll_bounds) = window.take_autoscroll()
                         && autoscroll
                     {
+                        autoscroll_bounds.origin -= overscroll;
                         if autoscroll_bounds.top() < bounds.top() {
                             let mut item_ix = item.index;
                             let mut offset_in_item = autoscroll_bounds.top() - item_origin.y;
@@ -1613,13 +1627,19 @@ impl Element for List {
         // div-based scroll containers.
         let list_state = self.state.clone();
         let height = bounds.size.height;
+        let overscroll = list_state.0.borrow().overscroll.clone();
         let mut scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
         let scroller = ScrollerKey::new(&list_state.0);
         window.update_scroller_hitbox(scroller, hitbox_id);
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
-                list_state.0.borrow_mut().scroll(
+                let mut state = list_state.0.borrow_mut();
+                if state.scroll_max(height) > px(0.) {
+                    let scroller = (scroller, hitbox_id);
+                    window.offer_overscroll(event, &overscroll, bounds, scroller, current_view);
+                }
+                state.scroll(
                     &mut scroll_top,
                     scroller,
                     hitbox_id,
