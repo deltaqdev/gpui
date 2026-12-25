@@ -3116,6 +3116,7 @@ impl Interactivity {
             });
         }
 
+        let is_clickable = !click_listeners.is_empty();
         if let Some(element_state) = element_state {
             if !click_listeners.is_empty()
                 || !aux_click_listeners.is_empty()
@@ -3426,7 +3427,10 @@ impl Interactivity {
             {
                 let active_state = active_state.clone();
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _cx| {
-                    if phase == DispatchPhase::Capture && active_state.borrow().is_clicked() {
+                    if phase == DispatchPhase::Capture
+                        && active_state.borrow().is_clicked()
+                        && !window.has_touch_press()
+                    {
                         *active_state.borrow_mut() = ElementClickedState::default();
                         window.refresh();
                     }
@@ -3439,8 +3443,43 @@ impl Interactivity {
                     .as_ref()
                     .and_then(|group_active| GroupHitboxes::get(&group_active.group, cx));
                 let hitbox = hitbox.clone();
+                if is_clickable || self.active_style.is_some() || active_group_hitbox.is_some() {
+                    let active_state = active_state.clone();
+                    let hitbox = hitbox.clone();
+                    let presses_element = is_clickable || self.active_style.is_some();
+                    window.on_touch_press(move |event, phase, window, cx| {
+                        let state = match event {
+                            crate::window::TouchPressEvent::Began
+                                if phase == DispatchPhase::Bubble =>
+                            {
+                                ElementClickedState {
+                                    group: active_group_hitbox
+                                        .is_some_and(|group| group.is_hovered(window)),
+                                    element: presses_element && hitbox.is_hovered(window),
+                                }
+                            }
+                            crate::window::TouchPressEvent::Ended
+                                if phase == DispatchPhase::Capture =>
+                            {
+                                ElementClickedState::default()
+                            }
+                            _ => return,
+                        };
+                        if state.element {
+                            // Only the innermost element is pressed: a button, not its row too.
+                            cx.stop_propagation();
+                        }
+                        if *active_state.borrow() != state {
+                            *active_state.borrow_mut() = state;
+                            window.refresh();
+                        }
+                    });
+                }
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _cx| {
-                    if phase == DispatchPhase::Bubble && !window.default_prevented() {
+                    if phase == DispatchPhase::Bubble
+                        && !window.default_prevented()
+                        && !window.has_touch_press()
+                    {
                         let group_hovered = active_group_hitbox
                             .is_some_and(|group_hitbox_id| group_hitbox_id.is_hovered(window));
                         let element_hovered = hitbox.is_hovered(window);

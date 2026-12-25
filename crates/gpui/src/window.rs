@@ -1510,6 +1510,25 @@ impl WindowGlyphCache {
     }
 }
 
+/// How long a finger rests on an element before the element shows that it is pressed.
+const TOUCH_PRESS_DELAY: Duration = Duration::from_millis(80);
+
+/// How long a tapped element still shows that it is pressed.
+const TOUCH_PRESS_LINGER: Duration = Duration::from_millis(100);
+
+/// The pressed state of the elements under a finger. The mouse events of a tap both come when the
+/// finger lifts, too late to show it.
+struct TouchPress {
+    shown: bool,
+    _timer: Task<()>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TouchPressEvent {
+    Began,
+    Ended,
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1593,6 +1612,7 @@ pub struct Window {
     idle_momentum_steps: usize,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
+    touch_press: Option<TouchPress>,
     long_press_capture: Option<EntityId>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
@@ -2798,6 +2818,7 @@ impl Window {
             idle_momentum_steps: 0,
             touch_prediction_enabled: true,
             long_press_timer: None,
+            touch_press: None,
             long_press_capture: None,
             refreshing: false,
             activation_observers: SingleSubscriberSet::new(),
@@ -6471,6 +6492,29 @@ impl Window {
         )));
     }
 
+    /// Registers a listener for the next frame that shows and hides the pressed state of the
+    /// elements under a finger.
+    pub(crate) fn on_touch_press(
+        &mut self,
+        mut listener: impl FnMut(TouchPressEvent, DispatchPhase, &mut Window, &mut App) + 'static,
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        self.next_frame.mouse_listeners.push(Some(Box::new(
+            move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
+                if let Some(event) = event.downcast_ref::<TouchPressEvent>() {
+                    listener(*event, phase, window, cx)
+                }
+            },
+        )));
+    }
+
+    /// Whether the pressed state of elements follows a finger, rather than the mouse events that
+    /// its tap is delivered as.
+    pub(crate) fn has_touch_press(&self) -> bool {
+        self.touch_press.is_some() && self.last_input_was_touch()
+    }
+
     /// Register a key event listener on this node for the next frame. The type of event
     /// is determined by the first parameter of the given listener. When the next frame is rendered
     /// the listener will be cleared.
@@ -6858,10 +6902,22 @@ impl Window {
         {
             self.long_press_capture = None;
         }
+        if event.phase == crate::TouchPhase::Started
+            && self.touch_gestures.pending_tap() == Some(event.id)
+        {
+            self.begin_touch_press(event.position, cx);
+        }
         let mut tapped = false;
         for gesture in recognized_gestures {
-            tapped |= matches!(gesture, RecognizedTouchGesture::Tap { .. });
+            if let RecognizedTouchGesture::Tap { down, .. } = &gesture {
+                tapped = true;
+                self.show_touch_press(down.position, cx);
+                self.end_touch_press_after(TOUCH_PRESS_LINGER, cx);
+            }
             self.dispatch_recognized_touch_gesture(gesture, cx);
+        }
+        if !tapped && self.touch_gestures.pending_tap().is_none() {
+            self.end_touch_press(cx);
         }
         if event.phase == crate::TouchPhase::Started {
             self.schedule_long_press_timer(cx);
@@ -6923,7 +6979,9 @@ impl Window {
                 if started {
                     let claimed = self.default_prevented;
                     self.touch_gestures.resolve_long_press(claimed);
-                    if !claimed {
+                    if claimed {
+                        self.end_touch_press(cx);
+                    } else {
                         self.long_press_capture = None;
                     }
                 }
@@ -6931,6 +6989,49 @@ impl Window {
                     self.long_press_capture = None;
                 }
             }
+        }
+    }
+
+    /// Starts the wait after which the elements at `position` show that they are pressed. A drag
+    /// usually starts sooner, so content that is scrolled doesn't flash.
+    fn begin_touch_press(&mut self, position: Point<Pixels>, cx: &mut App) {
+        self.end_touch_press(cx);
+        let timer = self.spawn(cx, async move |cx| {
+            cx.background_executor.timer(TOUCH_PRESS_DELAY).await;
+            cx.update(|window, cx| window.show_touch_press(position, cx))
+                .log_err();
+        });
+        self.touch_press = Some(TouchPress {
+            shown: false,
+            _timer: timer,
+        });
+    }
+
+    fn show_touch_press(&mut self, position: Point<Pixels>, cx: &mut App) {
+        if let Some(press) = self.touch_press.as_mut()
+            && !mem::replace(&mut press.shown, true)
+        {
+            self.mouse_position = position;
+            cx.propagate_event = true;
+            self.dispatch_mouse_event(&TouchPressEvent::Began, cx);
+        }
+    }
+
+    /// Keeps a tapped element pressed for long enough to be seen.
+    fn end_touch_press_after(&mut self, duration: Duration, cx: &mut App) {
+        let timer = self.spawn(cx, async move |cx| {
+            cx.background_executor.timer(duration).await;
+            cx.update(|window, cx| window.end_touch_press(cx)).log_err();
+        });
+        if let Some(press) = self.touch_press.as_mut() {
+            press._timer = timer;
+        }
+    }
+
+    fn end_touch_press(&mut self, cx: &mut App) {
+        if self.touch_press.take().is_some_and(|press| press.shown) {
+            cx.propagate_event = true;
+            self.dispatch_mouse_event(&TouchPressEvent::Ended, cx);
         }
     }
 
@@ -11119,6 +11220,171 @@ mod tests {
             touch(cx, TouchPhase::Ended, 150., None);
             assert_eq!(clicks.get(), 2, "list: {with_list}");
         }
+    }
+
+    #[gpui::test]
+    fn elements_show_a_touch_press(cx: &mut TestAppContext) {
+        // Whether the row, the button in it, and the row's label are painted as pressed.
+        #[derive(Default)]
+        struct Pressed {
+            row: Cell<bool>,
+            button: Cell<bool>,
+            label: Cell<bool>,
+        }
+
+        struct Page {
+            pressed: Rc<Pressed>,
+            clicks: usize,
+        }
+
+        fn probe(name: &'static str, pressed: Rc<Pressed>) -> impl IntoElement {
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let is_pressed = window.text_style().color == crate::red();
+                    match name {
+                        "row" => pressed.row.set(is_pressed),
+                        "label" => pressed.label.set(is_pressed),
+                        _ => pressed.button.set(is_pressed),
+                    }
+                },
+            )
+            .size_0()
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().id("page").size_full().overflow_y_scroll().child(
+                    div()
+                        .id("row")
+                        .group("row")
+                        .w(px(200.))
+                        .h(px(5000.))
+                        .on_click(|_, _, _| {})
+                        .text_color(crate::black())
+                        .active(|style| style.text_color(crate::red()))
+                        .child(probe("row", self.pressed.clone()))
+                        .child(
+                            div()
+                                .id("label")
+                                .absolute()
+                                .top(px(300.))
+                                .cursor_pointer()
+                                .text_color(crate::black())
+                                .group_active("row", |style| style.text_color(crate::red()))
+                                .child(probe("label", self.pressed.clone())),
+                        )
+                        .on_long_press(|event, _, _| {
+                            assert_eq!(event.start_position.x, px(150.));
+                        })
+                        .child(
+                            div()
+                                .id("button")
+                                .size(px(100.))
+                                .text_color(crate::black())
+                                .active(|style| style.text_color(crate::red()))
+                                .on_click(cx.listener(|this, _, _, _| this.clicks += 1))
+                                .child(probe("button", self.pressed.clone())),
+                        ),
+                )
+            }
+        }
+
+        let pressed = Rc::new(Pressed::default());
+        let window = cx.add_window({
+            let pressed = pressed.clone();
+            |_, _| Page { pressed, clicks: 0 }
+        });
+        let state = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            (pressed.row.get(), pressed.button.get())
+        };
+        let clicks = |cx: &mut TestAppContext| window.read_with(cx, |page, _| page.clicks).unwrap();
+        let wait = |cx: &mut TestAppContext, duration: Duration| {
+            cx.executor().advance_clock(duration);
+            cx.run_until_parked();
+        };
+        let id = TouchId(1);
+        assert_eq!(state(cx), (false, false));
+
+        // A finger that rests presses the innermost element, until it scrolls.
+        dispatch_touch(window, cx, id, TouchPhase::Started, 50.);
+        assert_eq!(state(cx), (false, false));
+        wait(cx, crate::window::TOUCH_PRESS_DELAY);
+        assert_eq!(state(cx), (false, true));
+        dispatch_touch(window, cx, id, TouchPhase::Moved, 90.);
+        assert_eq!(state(cx), (false, false));
+        dispatch_touch(window, cx, id, TouchPhase::Cancelled, 90.);
+        assert_eq!(clicks(cx), 0);
+
+        // A drag that starts at once presses nothing.
+        dispatch_touch(window, cx, id, TouchPhase::Started, 50.);
+        dispatch_touch(window, cx, id, TouchPhase::Moved, 90.);
+        wait(cx, crate::window::TOUCH_PRESS_DELAY);
+        assert_eq!(state(cx), (false, false));
+        dispatch_touch(window, cx, id, TouchPhase::Cancelled, 90.);
+
+        // A quick tap shows the press, for a moment.
+        dispatch_touch(window, cx, id, TouchPhase::Started, 50.);
+        dispatch_touch(window, cx, id, TouchPhase::Ended, 50.);
+        assert_eq!(clicks(cx), 1);
+        assert_eq!(state(cx), (false, true));
+        wait(cx, crate::window::TOUCH_PRESS_LINGER);
+        assert_eq!(state(cx), (false, false));
+
+        // Beside the button, the row is pressed.
+        dispatch_touch(window, cx, id, TouchPhase::Started, 150.);
+        wait(cx, crate::window::TOUCH_PRESS_DELAY);
+        assert_eq!(state(cx), (true, false));
+        assert!(pressed.label.get());
+        dispatch_touch(window, cx, id, TouchPhase::Cancelled, 150.);
+        assert_eq!(state(cx), (false, false));
+        assert!(!pressed.label.get());
+
+        // A long press that an element takes ends the press before the finger lifts.
+        dispatch_touch(window, cx, id, TouchPhase::Started, 150.);
+        wait(cx, crate::window::TOUCH_PRESS_DELAY);
+        assert_eq!(state(cx), (true, false));
+        wait(cx, Duration::from_secs(1));
+        assert_eq!(state(cx), (false, false));
+        assert!(!pressed.label.get());
+        dispatch_touch(window, cx, id, TouchPhase::Ended, 150.);
+        assert_eq!(state(cx), (false, false));
+
+        // Lifting a finger that rested clicks once, and the press goes shortly after.
+        dispatch_touch(window, cx, id, TouchPhase::Started, 50.);
+        wait(cx, crate::window::TOUCH_PRESS_DELAY);
+        assert_eq!(clicks(cx), 1);
+        dispatch_touch(window, cx, id, TouchPhase::Ended, 50.);
+        assert_eq!(clicks(cx), 2);
+        wait(cx, crate::window::TOUCH_PRESS_LINGER);
+        assert_eq!(state(cx), (false, false));
+
+        // The mouse presses at once, and everything under it.
+        let position = point(px(50.), px(50.));
+        cx.update_window(window.into(), |_, window, cx| {
+            let event = MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        })
+        .unwrap();
+        assert_eq!(state(cx), (true, true));
+        cx.update_window(window.into(), |_, window, cx| {
+            let event = MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        })
+        .unwrap();
+        assert_eq!(state(cx), (false, false));
     }
 
     #[gpui::test]

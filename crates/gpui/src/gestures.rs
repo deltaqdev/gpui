@@ -957,6 +957,14 @@ impl TouchGestureRecognizer {
         recognized
     }
 
+    /// The touch that can still become a tap.
+    pub(crate) fn pending_tap(&self) -> Option<TouchId> {
+        match &self.state {
+            TouchGestureState::Pending { touch, .. } => Some(touch.id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn pending_long_press(&self) -> Option<(TouchId, Duration)> {
         let TouchGestureState::Pending {
             touch,

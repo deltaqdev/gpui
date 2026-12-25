@@ -211,3 +211,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui_platform_ios/src/ios/text_input.rs"]
 status = "tracking"
+
+[[change]]
+name = "active-style-under-touch"
+kind = "own"
+summary = "gpui: An element shows its `active` style while a finger rests on it, and for a moment when it is tapped. A drag that scrolls takes the style away. Mouse input is unchanged."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/gestures.rs", "crates/gpui/src/window.rs"]
+status = "tracking"

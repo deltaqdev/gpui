@@ -1162,7 +1162,7 @@ mod a11y_visible_bounds_tests {
     fn nodes_of_a_scrolled_column_report_their_visible_part(cx: &mut TestAppContext) {
         let scroll = ScrollHandle::new();
         let clicks = Rc::new(RefCell::new(Vec::new()));
-        let (_, mut cx) = cx.add_window_view({
+        let (_, cx) = cx.add_window_view({
             let (scroll, clicks) = (scroll.clone(), clicks.clone());
             |_, _| ClippedRows { scroll, clicks }
         });
