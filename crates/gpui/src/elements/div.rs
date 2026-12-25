@@ -629,6 +629,20 @@ impl Interactivity {
         self.aux_click_listeners.push(Rc::new(listener));
     }
 
+    /// Bind the given callback to a finger held still on this element, for example to open a
+    /// context menu. The callback runs while the finger is still down, and lifting it doesn't click.
+    /// The imperative API equivalent to [`StatefulInteractiveElement::on_long_press`].
+    ///
+    /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    pub fn on_long_press(
+        &mut self,
+        listener: impl Fn(&LongPressEvent, &mut Window, &mut App) + 'static,
+    ) where
+        Self: Sized,
+    {
+        self.long_press_listeners.push(Rc::new(listener));
+    }
+
     /// On drag initiation, this callback will be used to create a new view to render the dragged value for a
     /// drag and drop operation. This API should also be used as the equivalent of 'on drag start' with
     /// the [`Self::on_drag_move`] API.
@@ -1657,6 +1671,23 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Bind the given callback to a finger held still on this element, for example to open a
+    /// context menu. The callback runs while the finger is still down, and lifting it doesn't click.
+    /// The innermost element with a callback takes the press.
+    /// The fluent API equivalent to [`Interactivity::on_long_press`].
+    ///
+    /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    fn on_long_press(
+        mut self,
+        listener: impl Fn(&LongPressEvent, &mut Window, &mut App) + 'static,
+    ) -> Self
+    where
+        Self: Sized,
+    {
+        self.interactivity().on_long_press(listener);
+        self
+    }
+
     /// On drag initiation, this callback will be used to create a new view to render the dragged value for a
     /// drag and drop operation. This API should also be used as the equivalent of 'on drag start' with
     /// the [`InteractiveElement::on_drag_move`] API.
@@ -1786,6 +1817,7 @@ pub(crate) type BackGestureListener =
     Box<dyn Fn(&BackGestureEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
 
 pub(crate) type ClickListener = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub(crate) type LongPressListener = Rc<dyn Fn(&LongPressEvent, &mut Window, &mut App) + 'static>;
 
 /// Controls how [`StatefulInteractiveElement::on_hover`] responds to key presses while the mouse
 /// is stationary.
@@ -2277,6 +2309,7 @@ pub struct Interactivity {
     pub(crate) can_drop_predicate: Option<CanDropPredicate>,
     pub(crate) click_listeners: Vec<ClickListener>,
     pub(crate) aux_click_listeners: Vec<ClickListener>,
+    pub(crate) long_press_listeners: Vec<LongPressListener>,
     pub(crate) drag_listener: Option<DragListener>,
     pub(crate) hover_listener: Option<Box<dyn Fn(&bool, &mut Window, &mut App)>>,
     pub(crate) hover_listener_mode: HoverListenerMode,
@@ -2535,6 +2568,7 @@ impl Interactivity {
             || !self.file_drop_exit_listeners.is_empty()
             || !self.click_listeners.is_empty()
             || !self.aux_click_listeners.is_empty()
+            || !self.long_press_listeners.is_empty()
             || !self.scroll_listeners.is_empty()
             || self.has_pinch_listeners()
             || !self.back_gesture_listeners.is_empty()
@@ -3058,6 +3092,25 @@ impl Interactivity {
                                 }
                             }
                         }
+                    }
+                }
+            });
+        }
+
+        let long_press_listeners = mem::take(&mut self.long_press_listeners);
+        if !long_press_listeners.is_empty() {
+            let hitbox = hitbox.clone();
+            window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+                if phase.bubble()
+                    && event.phase == TouchPhase::Started
+                    && !window.default_prevented()
+                    && hitbox.is_hovered(window)
+                {
+                    // Claims the touch: it neither scrolls nor clicks from here on.
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    for listener in &long_press_listeners {
+                        listener(event, window, cx);
                     }
                 }
             });
@@ -4865,6 +4918,81 @@ mod tests {
         })
         .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true, false, true, false]);
+    }
+
+    #[gpui::test]
+    fn long_press_runs_its_listener_and_does_not_click(cx: &mut TestAppContext) {
+        struct Row(Rc<RefCell<Vec<&'static str>>>);
+
+        impl Render for Row {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let record = |name| {
+                    let events = self.0.clone();
+                    move || events.borrow_mut().push(name)
+                };
+                let (outer, inner, click) = (record("outer"), record("inner"), record("click"));
+                div()
+                    .id("outer")
+                    .size_full()
+                    .on_long_press(move |_, _, _| outer())
+                    .child(
+                        div()
+                            .id("inner")
+                            .size(px(100.))
+                            .on_long_press(move |_, _, _| inner())
+                            .on_click(move |_, _, _| click()),
+                    )
+            }
+        }
+
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let window = AnyWindowHandle::from(cx.add_window(|_, _| Row(events.clone())));
+        let touch = |cx: &mut TestAppContext, phase, x: f32| {
+            cx.update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_event(
+                    TouchEvent {
+                        id: TouchId(1),
+                        phase,
+                        position: point(px(x), px(50.)),
+                        predicted_position: None,
+                        force: None,
+                        timestamp: None,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+        };
+        let hold = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_millis(501));
+            cx.run_until_parked();
+        };
+
+        touch(cx, TouchPhase::Started, 50.);
+        hold(cx);
+        assert_eq!(*events.borrow(), ["inner"]);
+        touch(cx, TouchPhase::Ended, 50.);
+        assert_eq!(*events.borrow(), ["inner"]);
+
+        // Outside the inner element, the outer one takes it.
+        touch(cx, TouchPhase::Started, 150.);
+        hold(cx);
+        touch(cx, TouchPhase::Ended, 150.);
+        assert_eq!(*events.borrow(), ["inner", "outer"]);
+
+        // A tap is only a click.
+        touch(cx, TouchPhase::Started, 50.);
+        touch(cx, TouchPhase::Ended, 50.);
+        assert_eq!(*events.borrow(), ["inner", "outer", "click"]);
+
+        // A drag that starts on the element is a scroll: neither.
+        touch(cx, TouchPhase::Started, 50.);
+        touch(cx, TouchPhase::Moved, 90.);
+        hold(cx);
+        touch(cx, TouchPhase::Ended, 90.);
+        assert_eq!(*events.borrow(), ["inner", "outer", "click"]);
     }
 
     #[gpui::test]

@@ -123,3 +123,14 @@ head_sha = "4d6992de2b9fc2c716e404471c61c9cac8cdc4e1"
 ported_from = []
 files = ["crates/gpui/src/elements/list.rs", "crates/gpui/src/interactive.rs"]
 status = "merged-upstream"
+
+[[change]]
+name = "on-long-press"
+kind = "own"
+summary = "gpui: `on_long_press` runs a callback when a finger is held still on an element, for example to open a context menu."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/elements/div.rs"]
+status = "tracking"
