@@ -35,3 +35,14 @@ head_sha = ""
 ported_from = ["f0d59ad996", "a1edeaee33"]
 files = ["crates/gpui/Cargo.toml", "crates/gpui/examples/README.md", "crates/gpui/src/elements/surface.rs", "crates/gpui/src/window.rs", "crates/gpui_platform_apple/src/metal_renderer.rs", "crates/gpui_platform_apple/src/shaders.metal", "docs/src/examples.md"]
 status = "tracking"
+
+[[change]]
+name = "touch-bar-close-crash"
+kind = "own"
+summary = "gpui_platform_macos: Closing a window no longer crashes the app on Macs with a Touch Bar."
+fork_pr = 3
+upstream_pr = 0
+head_sha = ""
+ported_from = ["27bf471be1"]
+files = ["crates/gpui_platform_macos/src/window.rs", "crates/gpui_platform_macos/src/window/native_views.rs"]
+status = "tracking"
