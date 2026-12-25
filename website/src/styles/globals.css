@@ -67,6 +67,10 @@
 }
 
 @theme {
+  --color-site: light-dark(
+    var(--color-neutral-100),
+    color-mix(in oklab, var(--color-neutral-900) 70%, var(--color-neutral-950))
+  );
   --spacing-page-gutter: clamp(1rem, 4vw, 3.5rem);
   --container-reading: 37rem;
   --container-feature: 65rem;
@@ -95,6 +99,17 @@
       var(--color-neutral-200),
       var(--color-neutral-800)
     );
+  }
+
+  ::selection {
+    background-color: light-dark(
+      var(--color-neutral-300),
+      var(--color-neutral-700)
+    );
+  }
+
+  :where(html, body, main, section)::selection {
+    background-color: transparent;
   }
 
   html[data-theme="light"] {
