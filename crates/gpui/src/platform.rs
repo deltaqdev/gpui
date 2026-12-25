@@ -3101,6 +3101,10 @@ pub enum WindowKind {
     /// Content drawn into a native view owned by an embedder, which decides its size,
     /// position and visibility. See [`hosted::PlatformHostedSurface`].
     ///
+    /// On iOS, each layout that changes the size draws a frame at once, so a view that a finger
+    /// resizes draws for every step. A resize that UIKit animates is laid out only once, and the
+    /// content can stretch until it ends.
+    ///
     /// Platforms without support reject it with [`hosted::HostedNotSupportedError`].
     Hosted(hosted::HostedTarget),
 }
