@@ -1087,9 +1087,9 @@ impl MacWindow {
                 WindowKind::Normal => {
                     msg_send![WINDOW_CLASS, alloc]
                 }
-                // `AnchoredPopup` is rejected in `MacPlatform::open_window`, grouped here only
-                // for exhaustiveness.
-                WindowKind::PopUp | WindowKind::AnchoredPopup(_) => {
+                // `AnchoredPopup` and `Hosted` are rejected in `MacPlatform::open_window`, grouped
+                // here only for exhaustiveness.
+                WindowKind::PopUp | WindowKind::AnchoredPopup(_) | WindowKind::Hosted(_) => {
                     style_mask |= NSWindowStyleMask::NonactivatingPanel;
                     msg_send![PANEL_CLASS, alloc]
                 }
@@ -1330,9 +1330,9 @@ impl MacWindow {
                         let _: () = msg_send![native_window, setTabbingIdentifier:ptr::null_mut::<AnyObject>()];
                     }
                 }
-                // `AnchoredPopup` is rejected in `MacPlatform::open_window`, grouped here only
-                // for exhaustiveness.
-                WindowKind::PopUp | WindowKind::AnchoredPopup(_) => {
+                // `AnchoredPopup` and `Hosted` are rejected in `MacPlatform::open_window`, grouped
+                // here only for exhaustiveness.
+                WindowKind::PopUp | WindowKind::AnchoredPopup(_) | WindowKind::Hosted(_) => {
                     add_mouse_tracking_area(tracking_view);
 
                     let _: () = msg_send![native_window, setLevel: NSPopUpWindowLevel];

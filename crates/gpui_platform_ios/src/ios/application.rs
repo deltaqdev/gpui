@@ -127,11 +127,11 @@ impl IosApplicationState {
         }
     }
 
-    fn notify_memory_warning(&self) {
+    pub(super) fn notify_memory_warning(&self) {
         self.memory_warning.with(|callback| callback());
     }
 
-    fn notify_app_lifecycle(&self, phase: AppLifecyclePhase) {
+    pub(super) fn notify_app_lifecycle(&self, phase: AppLifecyclePhase) {
         match phase {
             AppLifecyclePhase::Foreground => self.with_windows(|window| {
                 window.notify_visibility_change(WindowVisibility::Visible);

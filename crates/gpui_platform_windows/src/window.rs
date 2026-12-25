@@ -454,6 +454,9 @@ impl WindowsWindow {
         if let WindowKind::AnchoredPopup(_) = params.kind {
             return Err(popup::PopupNotSupportedError.into());
         }
+        if let WindowKind::Hosted(_) = params.kind {
+            return Err(hosted::HostedNotSupportedError.into());
+        }
 
         let WindowCreationInfo {
             icon,

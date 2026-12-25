@@ -108,7 +108,7 @@ use gpui::{
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
     ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
-    WindowParams, point, px, size,
+    WindowParams, hosted::HostedNotSupportedError, point, px, size,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -1314,6 +1314,9 @@ impl WaylandConnection {
         handle: AnyWindowHandle,
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+        if let WindowKind::Hosted(_) = params.kind {
+            return Err(HostedNotSupportedError.into());
+        }
         let mut state = self.0.borrow_mut();
 
         // Popups name their parent explicitly. Other kinds are parented to the focused window.

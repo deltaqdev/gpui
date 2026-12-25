@@ -18,7 +18,12 @@ use std::{
     sync::{self, Arc},
 };
 
+mod hosted;
+
 pub(crate) struct TestWindowState {
+    is_hosted: bool,
+    is_active: bool,
+    draw_count: usize,
     a11y_callbacks: Option<crate::A11yCallbacks>,
     pub(crate) bounds: Bounds<Pixels>,
     pub(crate) handle: AnyWindowHandle,
@@ -120,6 +125,9 @@ impl TestWindow {
             None => Arc::new(HeadlessAtlas::default()),
         };
         Self(Rc::new(Mutex::new(TestWindowState {
+            is_hosted: matches!(params.kind, crate::WindowKind::Hosted(_)),
+            is_active: false,
+            draw_count: 0,
             a11y_callbacks: None,
             bounds: params.bounds,
             display,
@@ -519,7 +527,7 @@ impl PlatformWindow for TestWindow {
     }
 
     fn is_active(&self) -> bool {
-        false
+        self.0.lock().is_active
     }
 
     fn visibility(&self) -> WindowVisibility {
@@ -612,6 +620,13 @@ impl PlatformWindow for TestWindow {
                 TestWindow(window).schedule_frame();
             }
         }))
+    }
+
+    fn hosted_surface(&self) -> Option<Rc<dyn crate::hosted::PlatformHostedSurface>> {
+        self.0
+            .lock()
+            .is_hosted
+            .then(|| Rc::new(hosted::TestHostedSurface(self.0.clone())) as _)
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
@@ -711,6 +726,7 @@ impl PlatformWindow for TestWindow {
     fn draw(&self, scene: &Scene) {
         let scale_factor = self.scale_factor();
         let mut state = self.0.lock();
+        state.draw_count += 1;
         state.frame_callback_pending = true;
         state.frame_scheduled = true;
         let device_size: Size<DevicePixels> = state.bounds.size.to_device_pixels(scale_factor);

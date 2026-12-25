@@ -3679,6 +3679,12 @@ impl Window {
         }
     }
 
+    /// The embedder's control of this window, if it was opened as
+    /// [`WindowKind::Hosted`](crate::WindowKind::Hosted).
+    pub fn hosted_surface(&self) -> Option<Rc<dyn crate::hosted::PlatformHostedSurface>> {
+        self.platform_window.hosted_surface()
+    }
+
     /// Toggle zoom on the window.
     pub fn zoom_window(&self) {
         self.platform_window.zoom();

@@ -21,6 +21,12 @@ path = "examples/ios.rs"
 test = false
 bench = false
 
+[[example]]
+name = "hosted"
+path = "examples/hosted.rs"
+test = false
+bench = false
+
 [[test]]
 name = "text_input"
 path = "tests/text_input.rs"
@@ -32,7 +38,7 @@ runtime_shaders = ["gpui_platform_apple/runtime_shaders"]
 
 [target.'cfg(target_os = "ios")'.dev-dependencies]
 gpui_platform = { path = "../../crates/gpui_platform", default-features = false , package = "gpui_platform" }
-objc2-ui-kit = { workspace = true, features = ["UIConversationContext"] }
+objc2-ui-kit = { workspace = true, features = ["UIConversationContext", "UINavigationController"] }
 slotmap.workspace = true
 
 [target.'cfg(target_os = "ios")'.dependencies]

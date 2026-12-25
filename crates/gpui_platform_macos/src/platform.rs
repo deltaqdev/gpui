@@ -16,7 +16,7 @@ use gpui::{
     OsMenu, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout,
     PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, PowerMode, Result, SystemMenuType,
     Task, ThermalState, WindowAppearance, WindowKind, WindowParams, WindowingRequest,
-    popup::PopupNotSupportedError,
+    hosted::HostedNotSupportedError, popup::PopupNotSupportedError,
 };
 use gpui_platform_apple::{
     keychain,
@@ -756,6 +756,9 @@ impl Platform for MacPlatform {
         // gpui's in-window popovers.
         if let WindowKind::AnchoredPopup(_) = options.kind {
             return Err(PopupNotSupportedError.into());
+        }
+        if let WindowKind::Hosted(_) = options.kind {
+            return Err(HostedNotSupportedError.into());
         }
 
         let (cursor_visible, foreground_executor, background_executor, renderer_context) = {

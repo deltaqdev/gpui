@@ -20,7 +20,8 @@ use gpui::{
     Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem, CursorStyle,
     DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, PathPromptOptions, Platform,
     PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, PowerMode, Result, Task, ThermalState, WindowAppearance, WindowParams,
+    PlatformWindow, PowerMode, Result, Task, ThermalState, WindowAppearance, WindowKind,
+    WindowParams,
 };
 use gpui_platform_apple::{
     AppleDispatcher, keychain, main_thread_marker,
@@ -49,6 +50,8 @@ pub struct IosPlatform(Rc<IosPlatformState>);
 pub(crate) struct IosPlatformState {
     pub(super) application: IosApplicationState,
     background_executor: BackgroundExecutor,
+    /// Whether another framework owns the application and its scenes.
+    embedded: bool,
     foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
     thermal_observer: RefCell<Option<ProcessInfoObserver>>,
@@ -66,6 +69,31 @@ impl Default for IosPlatform {
 
 impl IosPlatform {
     pub fn new() -> Self {
+        Self::with_embedded(false)
+    }
+
+    /// A platform for an application that GPUI doesn't own.
+    ///
+    /// [`Application::run_embedded`](gpui::Application::run_embedded) then calls its launch
+    /// callback and returns, without starting UIKit or installing delegates. Only
+    /// [`WindowKind::Hosted`] windows can be opened, and the embedder reports lifecycle
+    /// changes with [`Self::notify_app_lifecycle`] and [`Self::notify_memory_warning`].
+    pub fn new_embedded() -> Self {
+        Self::with_embedded(true)
+    }
+
+    /// Reports a lifecycle change of the embedding application. Hosted windows don't
+    /// follow it: the embedder sets their state and focus itself.
+    pub fn notify_app_lifecycle(&self, phase: AppLifecyclePhase) {
+        self.0.application.notify_app_lifecycle(phase);
+    }
+
+    /// Reports a memory warning of the embedding application.
+    pub fn notify_memory_warning(&self) {
+        self.0.application.notify_memory_warning();
+    }
+
+    fn with_embedded(embedded: bool) -> Self {
         let dispatcher = Arc::new(AppleDispatcher::new());
 
         let text_system: Arc<dyn PlatformTextSystem> =
@@ -73,6 +101,7 @@ impl IosPlatform {
 
         let state = Rc::new(IosPlatformState {
             application: IosApplicationState::default(),
+            embedded,
             background_executor: BackgroundExecutor::new(dispatcher.clone()),
             foreground_executor: ForegroundExecutor::new(dispatcher),
             text_system,
@@ -208,6 +237,10 @@ impl Platform for IosPlatform {
     }
 
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
+        if self.0.embedded {
+            on_finish_launching();
+            return;
+        }
         super::application::run(&self.0, on_finish_launching);
     }
 
@@ -259,6 +292,10 @@ impl Platform for IosPlatform {
         handle: AnyWindowHandle,
         options: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+        anyhow::ensure!(
+            !self.0.embedded || matches!(options.kind, WindowKind::Hosted(_)),
+            "an embedded iOS platform can only open hosted windows"
+        );
         let window = Box::new(IosWindow::new(handle, options, &self.0)?);
         window.register();
         Ok(window)

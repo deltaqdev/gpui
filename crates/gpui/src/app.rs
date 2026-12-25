@@ -233,6 +233,19 @@ impl ApplicationHandle {
         f(cx)
     }
 
+    /// Opens a window immediately between turns of the embedded event loop, or returns an
+    /// error if the app is being updated. During an update, use [`App::open_window`] to
+    /// queue a request instead.
+    pub fn open_window<V: Render + 'static>(
+        &self,
+        options: crate::WindowOptions,
+        build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+    ) -> Result<WindowHandle<V>> {
+        let cx = &mut *self.app.try_borrow_mut()?;
+        anyhow::ensure!(!cx.quitting, "app is quitting");
+        cx.open_window_sync(options, build_root_view)
+    }
+
     /// An [`AsyncApp`] for use across await points. It holds the app weakly; keeping the
     /// app alive remains this handle's job.
     pub fn to_async(&self) -> AsyncApp {

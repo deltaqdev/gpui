@@ -10,6 +10,7 @@
 //! whose view hosts a CAMetalLayer.
 
 use super::events::*;
+use super::hosted::{self, HostedView, IosHostedSurface};
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
 use gpui::{
@@ -18,7 +19,9 @@ use gpui::{
     PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration, TextInputStateChange,
     TouchEvent, TouchId, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowInsets, WindowParams, WindowVisibility, px, size,
+    WindowControlArea, WindowInsets, WindowKind, WindowParams, WindowVisibility,
+    hosted::{PlatformHostedSurface, PresentTiming},
+    px, size,
 };
 use gpui_platform_apple::{
     main_thread_marker,
@@ -33,13 +36,13 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSSet, NSValue,
 };
-use objc2_quartz_core::CAMetalLayer;
+use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIKeyboardFrameEndUserInfoKey,
     UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIStatusBarStyle,
 };
 use objc2_ui_kit::{
-    UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
+    UICoordinateSpace, UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
     UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIRectCorner, UIRectEdge, UIScreen,
     UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITraitCollection,
     UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView,
@@ -132,7 +135,12 @@ pub fn set_status_bar_style(style: crate::StatusBarContentStyle) {
     // Keep its single-application behavior without making runtime events global.
     if let Some(platform) = super::application::current_platform() {
         platform.application.with_windows(|window| {
-            window.view_controller.setNeedsStatusBarAppearanceUpdate();
+            if let ViewOwner::Window {
+                view_controller, ..
+            } = &window.owner
+            {
+                view_controller.setNeedsStatusBarAppearanceUpdate();
+            }
         });
     }
 }
@@ -142,7 +150,7 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "GPUIMetalView"]
     #[ivars = WindowReference]
-    struct MetalView;
+    pub(super) struct MetalView;
 
     unsafe impl NSObjectProtocol for MetalView {}
 
@@ -150,6 +158,29 @@ define_class!(
         #[unsafe(method(layerClass))]
         fn layer_class() -> &'static AnyClass {
             CAMetalLayer::class()
+        }
+
+        // `ViewController` reports layout for windows that own their view controller.
+        #[unsafe(method(layoutSubviews))]
+        fn layout_subviews(&self) {
+            unsafe {
+                let _: () = msg_send![super(self), layoutSubviews];
+            }
+            self.ivars().with_window(IosWindowState::handle_hosted_layout);
+        }
+
+        #[unsafe(method(didMoveToWindow))]
+        fn did_move_to_window(&self) {
+            unsafe {
+                let _: () = msg_send![super(self), didMoveToWindow];
+            }
+            // Moving to another screen can change the scale without changing the size.
+            self.setNeedsLayout();
+        }
+
+        #[unsafe(method(renderFrame:))]
+        fn render_frame(&self, _display_link: &CADisplayLink) {
+            self.ivars().with_window(IosWindowState::request_frame);
         }
 
         // This callback also covers iOS 15/16, before UIKit's trait-registration API.
@@ -225,6 +256,17 @@ impl MetalView {
     }
 }
 
+/// Who the Metal view belongs to.
+enum ViewOwner {
+    /// GPUI's own window and view controller.
+    Window {
+        window: Retained<UIWindow>,
+        view_controller: Retained<ViewController>,
+    },
+    /// A view of the embedder's.
+    Embedder(HostedView),
+}
+
 pub(crate) struct IosWindow {
     state: Rc<IosWindowState>,
 }
@@ -241,10 +283,7 @@ pub(crate) struct IosWindowState {
     platform: Weak<IosPlatformState>,
     keyboard_observers:
         RefCell<Vec<Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>>>,
-    /// The UIWindow object
-    window: Retained<UIWindow>,
-    /// The UIViewController
-    view_controller: Retained<ViewController>,
+    owner: ViewOwner,
     /// The Metal-backed UIView
     view: Retained<MetalView>,
     /// The hidden text input view for keyboard input
@@ -295,19 +334,33 @@ impl IosWindow {
     #[allow(deprecated)] // Window construction can precede scene connection.
     pub fn new(
         _handle: AnyWindowHandle,
-        _params: WindowParams,
+        params: WindowParams,
         platform: &Rc<IosPlatformState>,
     ) -> anyhow::Result<Self> {
-        // Create the window on the main screen
-        let screen = IosDisplay::main();
-        let screen_bounds = screen.bounds();
-        let scale_factor = screen.scale();
-
         let main_thread = main_thread_marker().expect("UIKit requires the main thread");
+        if let WindowKind::Hosted(target) = &params.kind {
+            let container = hosted::container(target)?;
+            let screen = container.window().map_or_else(IosDisplay::main, |window| {
+                IosDisplay::from_screen(window.screen())
+            });
+            let frame = CGRect::new(CGPoint::ZERO, container.bounds().size);
+            let (view, renderer) =
+                Self::create_metal_view(frame, screen.scale() as f64, main_thread)?;
+            container.addSubview(&view);
+            return Ok(Self::from_parts(
+                platform,
+                ViewOwner::Embedder(HostedView::default()),
+                view,
+                renderer,
+                &screen,
+                main_thread,
+            ));
+        }
+
         // Create UIWindow
         let window_scene = platform.application.window_scene();
         let window_scene = window_scene.as_deref();
-        let (window, screen_bounds_cg, scale) = if let Some(scene) = window_scene {
+        let (window, screen_bounds, scale) = if let Some(scene) = window_scene {
             let screen = scene.screen();
             let bounds = screen.bounds();
             let window = UIWindow::initWithWindowScene(UIWindow::alloc(main_thread), scene);
@@ -320,31 +373,8 @@ impl IosWindow {
             (window, bounds, screen.scale())
         };
 
-        let metal_frame = CGRect::new(CGPoint::ZERO, screen_bounds_cg.size);
-        let view = MetalView::new(metal_frame, main_thread);
-
-        let layer = view.layer();
-        layer.setContentsScale(scale);
-        let mut renderer = MetalRenderer::from_layer(
-            MetalContext::default(),
-            layer
-                .downcast_ref::<CAMetalLayer>()
-                .ok_or_else(|| anyhow::anyhow!("UIKit view must have a CAMetalLayer"))?,
-            false,
-        )?;
-        let pixel_w = (screen_bounds_cg.size.width * scale) as i32;
-        let pixel_h = (screen_bounds_cg.size.height * scale) as i32;
-        renderer.update_drawable_size(size(DevicePixels(pixel_w), DevicePixels(pixel_h)));
-
-        // Auto-resize the Metal view when the parent view changes size
-        // (e.g. rotation). UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight
-        view.setAutoresizingMask(
-            UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
-        );
-
-        // Enable user interaction on the Metal view for touch handling
-        view.setUserInteractionEnabled(true);
-        view.setMultipleTouchEnabled(true);
+        let metal_frame = CGRect::new(CGPoint::ZERO, screen_bounds.size);
+        let (view, renderer) = Self::create_metal_view(metal_frame, scale, main_thread)?;
 
         // UIKit has no public API for the display's corner radius, but since
         // iOS 26 a view filling the window with a container-concentric corner
@@ -356,24 +386,6 @@ impl IosWindow {
                 &UICornerRadius::containerConcentricRadius(),
             ));
         }
-
-        // Trackpad and mouse-wheel scrolling reaches UIKit apps only through a
-        // pan recognizer that accepts scroll types. With no allowed touch types
-        // it never claims finger touches, so those keep reaching `touchesBegan`
-        // and GPUI's own recognizer.
-        let scroll_target: &AnyObject = &view;
-        // SAFETY: `MetalView` implements `handleScroll:` and owns the recognizer.
-        let scroll_recognizer = unsafe {
-            UIPanGestureRecognizer::initWithTarget_action(
-                UIPanGestureRecognizer::alloc(main_thread),
-                Some(scroll_target),
-                Some(sel!(handleScroll:)),
-            )
-        };
-        scroll_recognizer.setAllowedScrollTypesMask(UIScrollTypeMask::All);
-        scroll_recognizer.setAllowedTouchTypes(&NSArray::new());
-        scroll_recognizer.setCancelsTouchesInView(false);
-        view.addGestureRecognizer(&scroll_recognizer);
 
         // The leading-edge swipe is iOS's back gesture. The delegate lets it
         // begin only when an element claims it; it then cancels the touches it
@@ -406,6 +418,79 @@ impl IosWindow {
         // Make the window visible
         window.makeKeyAndVisible();
 
+        let screen = IosDisplay::from_screen(window.screen());
+        Ok(Self::from_parts(
+            platform,
+            ViewOwner::Window {
+                window,
+                view_controller,
+            },
+            view,
+            renderer,
+            &screen,
+            main_thread,
+        ))
+    }
+
+    fn create_metal_view(
+        frame: CGRect,
+        scale: f64,
+        main_thread: MainThreadMarker,
+    ) -> anyhow::Result<(Retained<MetalView>, MetalRenderer)> {
+        let view = MetalView::new(frame, main_thread);
+
+        let layer = view.layer();
+        layer.setContentsScale(scale);
+        let mut renderer = MetalRenderer::from_layer(
+            MetalContext::default(),
+            layer
+                .downcast_ref::<CAMetalLayer>()
+                .ok_or_else(|| anyhow::anyhow!("UIKit view must have a CAMetalLayer"))?,
+            false,
+        )?;
+        let pixel_w = (frame.size.width * scale) as i32;
+        let pixel_h = (frame.size.height * scale) as i32;
+        renderer.update_drawable_size(size(DevicePixels(pixel_w), DevicePixels(pixel_h)));
+
+        // Auto-resize the Metal view when the parent view changes size
+        // (e.g. rotation). UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight
+        view.setAutoresizingMask(
+            UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+        );
+
+        // Enable user interaction on the Metal view for touch handling
+        view.setUserInteractionEnabled(true);
+        view.setMultipleTouchEnabled(true);
+
+        // Trackpad and mouse-wheel scrolling reaches UIKit apps only through a
+        // pan recognizer that accepts scroll types. With no allowed touch types
+        // it never claims finger touches, so those keep reaching `touchesBegan`
+        // and GPUI's own recognizer.
+        let scroll_target: &AnyObject = &view;
+        // SAFETY: `MetalView` implements `handleScroll:` and owns the recognizer.
+        let scroll_recognizer = unsafe {
+            UIPanGestureRecognizer::initWithTarget_action(
+                UIPanGestureRecognizer::alloc(main_thread),
+                Some(scroll_target),
+                Some(sel!(handleScroll:)),
+            )
+        };
+        scroll_recognizer.setAllowedScrollTypesMask(UIScrollTypeMask::All);
+        scroll_recognizer.setAllowedTouchTypes(&NSArray::new());
+        scroll_recognizer.setCancelsTouchesInView(false);
+        view.addGestureRecognizer(&scroll_recognizer);
+
+        Ok((view, renderer))
+    }
+
+    fn from_parts(
+        platform: &Rc<IosPlatformState>,
+        owner: ViewOwner,
+        view: Retained<MetalView>,
+        renderer: MetalRenderer,
+        screen: &IosDisplay,
+        main_thread: MainThreadMarker,
+    ) -> Self {
         // Create a hidden text input view for keyboard handling.
         // Uses our custom GPUITextInputView which implements UIKeyInput
         // so iOS actually routes keyboard text to us.
@@ -415,17 +500,20 @@ impl IosWindow {
         text_input_view.setUserInteractionEnabled(true);
         view.addSubview(&text_input_view);
 
+        let view_size = view.bounds().size;
         let state = IosWindowState {
             platform: Rc::downgrade(platform),
             keyboard_observers: RefCell::default(),
-            display_id: Cell::new(IosDisplay::from_screen(window.screen()).id()),
+            display_id: Cell::new(screen.id()),
             display_changed_callback: CallbackSlot::default(),
-            window,
-            view_controller,
+            owner,
+            bounds: Cell::new(Bounds {
+                origin: Point::default(),
+                size: size(px(view_size.width as f32), px(view_size.height as f32)),
+            }),
             view,
             text_input_view,
-            bounds: Cell::new(screen_bounds),
-            scale_factor: Cell::new(scale_factor),
+            scale_factor: Cell::new(screen.scale()),
             input_handler: CallbackSlot::default(),
             request_frame_callback: CallbackSlot::default(),
             force_next_frame: Cell::new(true),
@@ -449,18 +537,25 @@ impl IosWindow {
             renderer: Mutex::new(renderer),
         };
 
-        Ok(Self {
+        Self {
             state: Rc::new(state),
-        })
+        }
     }
 
     pub(crate) fn register(&self) {
-        if let Some(platform) = self.platform.upgrade() {
-            platform.application.register_window(&self.state);
-        }
-
         let window = Rc::downgrade(&self.state);
-        *self.view_controller.ivars().0.borrow_mut() = window.clone();
+        match &self.owner {
+            ViewOwner::Window {
+                view_controller, ..
+            } => {
+                // Only GPUI's own windows follow its scene and its lifecycle.
+                if let Some(platform) = self.platform.upgrade() {
+                    platform.application.register_window(&self.state);
+                }
+                *view_controller.ivars().0.borrow_mut() = window.clone();
+            }
+            ViewOwner::Embedder(hosted) => hosted.start(&self.view),
+        }
         *self.view.ivars().0.borrow_mut() = window.clone();
         self.text_input_view.set_window(window);
 
@@ -470,9 +565,99 @@ impl IosWindow {
 
 impl IosWindowState {
     pub(super) fn attach_to_scene(&self, scene: &UIWindowScene) {
-        self.window.setWindowScene(Some(scene));
-        self.window.makeKeyAndVisible();
+        if let ViewOwner::Window { window, .. } = &self.owner {
+            window.setWindowScene(Some(scene));
+            window.makeKeyAndVisible();
+            self.handle_layout_change();
+        }
+    }
+
+    pub(super) fn hosted(&self) -> Option<&HostedView> {
+        match &self.owner {
+            ViewOwner::Embedder(hosted) => Some(hosted),
+            ViewOwner::Window { .. } => None,
+        }
+    }
+
+    fn screen(&self) -> IosDisplay {
+        match &self.owner {
+            ViewOwner::Window { window, .. } => IosDisplay::from_screen(window.screen()),
+            // The embedder may not have put its view in a window yet.
+            ViewOwner::Embedder(_) => self.view.window().map_or_else(IosDisplay::main, |window| {
+                IosDisplay::from_screen(window.screen())
+            }),
+        }
+    }
+
+    fn handle_hosted_layout(&self) {
+        let Some(hosted) = self.hosted() else {
+            return;
+        };
+        self.keyboard_height.set(self.keyboard_overlap(hosted));
+        let (size, scale) = (self.bounds.get().size, self.scale_factor.get());
         self.handle_layout_change();
+        // Draw at the new size in the transaction that applies it, so UIKit never
+        // stretches the previous frame.
+        if hosted.is_live() && (self.bounds.get().size, self.scale_factor.get()) != (size, scale) {
+            self.render_now(PresentTiming::WithTransaction, false);
+        }
+    }
+
+    pub(super) fn render_now(&self, timing: PresentTiming, force: bool) -> bool {
+        let Some(hosted) = self.hosted() else {
+            return false;
+        };
+        hosted.drew.set(false);
+        let with_transaction = timing == PresentTiming::WithTransaction;
+        self.renderer
+            .lock()
+            .set_presents_with_transaction(with_transaction);
+        self.request_frame_callback.with(|callback| {
+            callback(RequestFrameOptions {
+                require_presentation: true,
+                force_render: force || self.force_next_frame.get(),
+                ..Default::default()
+            });
+        });
+        self.renderer.lock().set_presents_with_transaction(false);
+        let drew = hosted.drew.get();
+        if drew {
+            self.force_next_frame.set(false);
+        } else if force {
+            self.force_next_frame.set(true);
+        }
+        drew
+    }
+
+    /// How much of the bottom of a hosted view the keyboard covers. Unlike a window, the
+    /// view can end above the keyboard or be only partly behind it.
+    fn keyboard_overlap(&self, hosted: &HostedView) -> f32 {
+        let (Some(frame), Some(window)) = (hosted.keyboard_frame.get(), self.view.window()) else {
+            return 0.;
+        };
+        let view: &UIView = &self.view;
+        let keyboard = window
+            .screen()
+            .coordinateSpace()
+            .convertRect_toCoordinateSpace(frame, ProtocolObject::from_ref(view));
+        let bounds = view.bounds();
+        let beside =
+            keyboard.origin.x >= bounds.size.width || keyboard.origin.x + keyboard.size.width <= 0.;
+        if beside || keyboard.size.height <= 0. {
+            return 0.;
+        }
+        (bounds.size.height - keyboard.origin.y).clamp(0., bounds.size.height) as f32
+    }
+
+    fn set_keyboard_frame(&self, frame: Option<CGRect>) {
+        let height = match self.hosted() {
+            Some(hosted) => {
+                hosted.keyboard_frame.set(frame);
+                self.keyboard_overlap(hosted)
+            }
+            None => frame.map_or(0., |frame| frame.size.height as f32),
+        };
+        self.set_keyboard_height(height);
     }
 
     fn register_keyboard_observers(self: &Rc<Self>) {
@@ -494,14 +679,14 @@ impl IosWindowState {
                     };
                     let frame = frame_value.CGRectValue();
                     if let Some(window) = window.upgrade() {
-                        window.set_keyboard_height(frame.size.height as f32);
+                        window.set_keyboard_frame(Some(frame));
                     }
                 });
 
             let window = Rc::downgrade(self);
             let hide_block = block2::RcBlock::new(move |_notification: NonNull<NSNotification>| {
                 if let Some(window) = window.upgrade() {
-                    window.set_keyboard_height(0.);
+                    window.set_keyboard_frame(None);
                 }
             });
 
@@ -744,7 +929,7 @@ impl IosWindowState {
 
     pub fn handle_layout_change(&self) {
         let view_bounds = self.view.bounds();
-        let display = IosDisplay::from_screen(self.window.screen());
+        let display = self.screen();
         if self.display_id.replace(display.id()) != display.id() {
             self.display_changed_callback.with(|callback| callback());
         }
@@ -809,10 +994,19 @@ impl Drop for IosWindow {
             unsafe { NSNotificationCenter::defaultCenter().removeObserver((&*observer).as_ref()) };
         }
 
-        *self.view_controller.ivars().0.borrow_mut() = Weak::new();
+        if let ViewOwner::Window {
+            view_controller, ..
+        } = &self.owner
+        {
+            *view_controller.ivars().0.borrow_mut() = Weak::new();
+        }
         *self.view.ivars().0.borrow_mut() = Weak::new();
         self.text_input_view.set_window(Weak::new());
         self.text_input_view.removeFromSuperview();
+        if let ViewOwner::Embedder(hosted) = &self.owner {
+            hosted.stop();
+            self.view.removeFromSuperview();
+        }
     }
 }
 
@@ -871,7 +1065,7 @@ impl PlatformWindow for IosWindow {
     }
 
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
-        Some(Rc::new(IosDisplay::from_screen(self.window.screen())))
+        Some(Rc::new(self.screen()))
     }
 
     fn on_display_changed(&self, callback: Box<dyn FnMut()>) {
@@ -915,11 +1109,17 @@ impl PlatformWindow for IosWindow {
     }
 
     fn activate(&self) {
-        self.window.makeKeyAndVisible();
+        // The embedder decides which of its views has focus.
+        if let ViewOwner::Window { window, .. } = &self.owner {
+            window.makeKeyAndVisible();
+        }
     }
 
     fn is_active(&self) -> bool {
-        self.window.isKeyWindow()
+        match &self.owner {
+            ViewOwner::Window { window, .. } => window.isKeyWindow(),
+            ViewOwner::Embedder(hosted) => hosted.is_active(),
+        }
     }
 
     fn is_hovered(&self) -> bool {
@@ -953,6 +1153,11 @@ impl PlatformWindow for IosWindow {
 
     fn is_fullscreen(&self) -> bool {
         true
+    }
+
+    fn hosted_surface(&self) -> Option<Rc<dyn PlatformHostedSurface>> {
+        self.hosted()?;
+        Some(Rc::new(IosHostedSurface(Rc::downgrade(&self.state))))
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
@@ -1004,6 +1209,13 @@ impl PlatformWindow for IosWindow {
     }
 
     fn draw(&self, scene: &Scene) {
+        if let Some(hosted) = self.hosted() {
+            // The embedder may not have laid out its view yet. Its first layout draws.
+            if self.bounds.get().is_empty() {
+                return;
+            }
+            hosted.drew.set(true);
+        }
         self.renderer.lock().draw(scene);
     }
 

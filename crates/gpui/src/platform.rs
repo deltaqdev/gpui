@@ -10,6 +10,8 @@ pub mod layer_shell;
 /// Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
 pub mod popup;
 
+pub mod hosted;
+
 #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
 mod threaded_dispatcher;
 
@@ -1353,6 +1355,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         serde_json::Value::Null
     }
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        None
+    }
+    /// The embedder's control of a [`WindowKind::Hosted`] window. `None` for other kinds.
+    fn hosted_surface(&self) -> Option<Rc<dyn hosted::PlatformHostedSurface>> {
         None
     }
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
@@ -3091,6 +3097,12 @@ pub enum WindowKind {
     /// A window that appears on top of its parent window and blocks interaction with it
     /// until the modal window is closed
     Dialog,
+
+    /// Content drawn into a native view owned by an embedder, which decides its size,
+    /// position and visibility. See [`hosted::PlatformHostedSurface`].
+    ///
+    /// Platforms without support reject it with [`hosted::HostedNotSupportedError`].
+    Hosted(hosted::HostedTarget),
 }
 
 /// The appearance of the window, as defined by the operating system.
