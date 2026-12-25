@@ -33,5 +33,5 @@ fork_pr = 2
 upstream_pr = 0
 head_sha = ""
 ported_from = ["f0d59ad996", "a1edeaee33"]
-files = ["crates/gpui/Cargo.toml", "crates/gpui/examples/README.md", "crates/gpui/src/window.rs", "crates/gpui_platform_apple/src/metal_renderer.rs", "crates/gpui_platform_apple/src/shaders.metal"]
+files = ["crates/gpui/Cargo.toml", "crates/gpui/examples/README.md", "crates/gpui/src/elements/surface.rs", "crates/gpui/src/window.rs", "crates/gpui_platform_apple/src/metal_renderer.rs", "crates/gpui_platform_apple/src/shaders.metal", "docs/src/examples.md"]
 status = "tracking"

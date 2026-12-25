@@ -84,6 +84,7 @@ cargo run --example uniform_list
 - `native_view`: embed a native web view in a macOS window.
 - `native_view_appkit_field`: move keyboard input between GPUI and native macOS
   controls.
+- `shared_framebuffer`: draw a framebuffer that another thread writes, on macOS.
 - `ownership_post`: trace how entities share state.
 
 ## Try examples in a browser {#browser-gallery}
