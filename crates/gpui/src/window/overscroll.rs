@@ -6,9 +6,10 @@
 
 use super::{HitTest, HitboxId, ScrollerKey, Window};
 use crate::{
-    App, Bounds, EntityId, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, px,
+    App, Bounds, EntityId, Instant, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource,
+    TouchPhase, px,
 };
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{cell::Cell, rc::Rc};
 
 /// How much of a finger's movement the content follows when it is only just past its end, as in
 /// `UIScrollView`. It follows less the further it is.
