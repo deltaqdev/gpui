@@ -2,8 +2,12 @@
 
 set -euo pipefail
 
-# Set GPUI_IOS_EXAMPLE=hosted to build the UIKit application that hosts GPUI views.
-example="${GPUI_IOS_EXAMPLE:-ios}"
+# Pass `hosted` first to build the UIKit application that hosts GPUI views instead.
+example=ios
+if [[ "${1:-}" == hosted ]]; then
+    example=hosted
+    shift
+fi
 repository_root="$(git rev-parse --show-toplevel)"
 example_directory="$repository_root/crates/gpui_platform_ios/examples/ios"
 target_directory="${CARGO_TARGET_DIR:-"$repository_root/target"}"
@@ -43,5 +47,10 @@ PY
 mkdir -p "$app_directory"
 cp "$executable" "$app_directory/gpui_ios_example"
 cp "$example_directory/app/Info.plist" "$app_directory/Info.plist"
+if [[ "$example" == hosted ]]; then
+    scene_delegate=UIApplicationSceneManifest.UISceneConfigurations.UIWindowSceneSessionRoleApplication.0.UISceneDelegateClassName
+    plutil -replace CFBundleIdentifier -string dev.zed.gpui-ios-hosted-example "$app_directory/Info.plist"
+    plutil -replace "$scene_delegate" -string HostedExampleSceneDelegate "$app_directory/Info.plist"
+fi
 codesign --force --sign - "$app_directory"
 printf 'Built simulator app: %s\n' "$app_directory"

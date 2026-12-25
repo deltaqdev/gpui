@@ -1,35 +1,37 @@
 //! Windows drawn into a `UIView` that an embedder owns.
 
-use super::window::{IosWindowState, MetalView};
+use super::{IosDisplay, window::IosWindowState};
 use gpui::{
-    WindowVisibility,
+    WindowInsets, WindowVisibility,
     hosted::{
         HostedAttach, HostedNotSupportedError, HostedSurfaceState, HostedTarget,
         PlatformHostedSurface, PresentTiming,
     },
 };
-use objc2::{rc::Retained, sel};
+use gpui_platform_apple::display_link::{CADisplayLink, DisplayLinkFrames};
+use objc2::{MainThreadMarker, rc::Retained};
 use objc2_core_foundation::CGRect;
-use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes};
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::CAFrameRateRange;
 use objc2_ui_kit::UIView;
 use raw_window_handle::RawWindowHandle;
 use std::{
-    cell::{Cell, RefCell},
-    rc::Weak,
+    cell::{Cell, OnceCell, RefCell},
+    rc::{Rc, Weak},
 };
 
 /// What a hosted window tracks in place of its own `UIWindow` and view controller.
 #[derive(Default)]
 pub(super) struct HostedView {
-    // The link retains the Metal view, so closing the window has to invalidate it.
-    display_link: RefCell<Option<Retained<CADisplayLink>>>,
+    /// The display link, which pauses while the window has nothing to draw.
+    frames: OnceCell<Rc<DisplayLinkFrames>>,
     frozen: Cell<bool>,
     active: Cell<bool>,
     /// Whether a scene was submitted since `render_now` last cleared this.
     pub(super) drew: Cell<bool>,
     /// The keyboard's last known frame in screen coordinates, while it is shown.
     pub(super) keyboard_frame: Cell<Option<CGRect>>,
+    /// The insets of the last layout.
+    pub(super) insets: RefCell<WindowInsets>,
 }
 
 impl HostedView {
@@ -41,26 +43,46 @@ impl HostedView {
         !self.frozen.get()
     }
 
-    pub(super) fn start(&self, view: &MetalView) {
-        // SAFETY: `MetalView` implements `renderFrame:` with a display link argument.
-        let display_link = unsafe {
-            let display_link =
-                CADisplayLink::displayLinkWithTarget_selector(view, sel!(renderFrame:));
-            display_link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes);
-            display_link
-        };
-        *self.display_link.borrow_mut() = Some(display_link);
+    pub(super) fn frames(&self) -> Option<&Rc<DisplayLinkFrames>> {
+        self.frames.get()
+    }
+
+    pub(super) fn start(
+        &self,
+        window: Weak<IosWindowState>,
+        screen: &IosDisplay,
+        main_thread: MainThreadMarker,
+    ) {
+        let frames = self.frames.get_or_init(|| {
+            Rc::new(DisplayLinkFrames::new(
+                main_thread,
+                |target, selector| {
+                    // SAFETY: `DisplayLinkFrames` supplies a target implementing `selector`.
+                    let link =
+                        unsafe { CADisplayLink::displayLinkWithTarget_selector(target, selector) };
+                    // UIKit otherwise caps the link at 60 Hz on ProMotion displays. iPhones
+                    // also need `CADisableMinimumFrameDurationOnPhone` in the Info.plist.
+                    let maximum = screen.maximum_frames_per_second();
+                    link.setPreferredFrameRateRange(CAFrameRateRange {
+                        minimum: maximum.min(80.),
+                        maximum,
+                        preferred: maximum,
+                    });
+                    link
+                },
+                move || {
+                    if let Some(window) = window.upgrade() {
+                        window.request_hosted_frame();
+                    }
+                },
+            ))
+        });
+        frames.resume();
     }
 
     pub(super) fn stop(&self) {
-        if let Some(display_link) = self.display_link.borrow_mut().take() {
-            display_link.invalidate();
-        }
-    }
-
-    fn set_paused(&self, paused: bool) {
-        if let Some(display_link) = &*self.display_link.borrow() {
-            display_link.setPaused(paused);
+        if let Some(frames) = self.frames.get() {
+            frames.invalidate();
         }
     }
 }
@@ -100,13 +122,25 @@ impl PlatformHostedSurface for IosHostedSurface {
 
     fn set_state(&self, state: HostedSurfaceState) {
         self.with(|window, hosted| {
-            let (frozen, visibility) = match state {
-                HostedSurfaceState::Live => (false, WindowVisibility::Visible),
-                HostedSurfaceState::Frozen => (true, WindowVisibility::Hidden),
-            };
-            hosted.frozen.set(frozen);
-            hosted.set_paused(frozen);
-            window.notify_visibility_change(visibility);
+            let frozen = state == HostedSurfaceState::Frozen;
+            if hosted.frozen.replace(frozen) == frozen {
+                return;
+            }
+            match (state, hosted.frames()) {
+                (HostedSurfaceState::Live, Some(frames)) => frames.resume(),
+                (HostedSurfaceState::Frozen, Some(frames)) => frames.stop(),
+                (_, None) => {}
+            }
+            match state {
+                HostedSurfaceState::Live => {
+                    window.notify_visibility_change(WindowVisibility::Visible);
+                    // Catch up on what changed while frozen before the view is shown again.
+                    window.render_now(PresentTiming::WithTransaction, false);
+                }
+                HostedSurfaceState::Frozen => {
+                    window.notify_visibility_change(WindowVisibility::Hidden);
+                }
+            }
         });
     }
 

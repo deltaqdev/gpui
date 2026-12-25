@@ -53,6 +53,10 @@ impl IosDisplay {
         self.screen.nativeScale() as f32
     }
 
+    pub fn maximum_frames_per_second(&self) -> f32 {
+        self.screen.maximumFramesPerSecond() as f32
+    }
+
     /// Get the current scale factor (may differ from native if zoomed).
     pub fn scale(&self) -> f32 {
         self.screen.scale() as f32

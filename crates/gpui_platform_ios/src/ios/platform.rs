@@ -24,7 +24,7 @@ use gpui::{
     WindowParams,
 };
 use gpui_platform_apple::{
-    AppleDispatcher, keychain, main_thread_marker,
+    AppleDispatcher, keychain, main_thread_marker, metal_renderer,
     process_info::{self, ProcessInfoObserver},
 };
 use objc2::{MainThreadOnly, rc::Retained, runtime::ProtocolObject};
@@ -52,6 +52,8 @@ pub(crate) struct IosPlatformState {
     background_executor: BackgroundExecutor,
     /// Whether another framework owns the application and its scenes.
     embedded: bool,
+    /// Instance buffers shared by every window.
+    pub(super) renderer_context: metal_renderer::Context,
     foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
     thermal_observer: RefCell<Option<ProcessInfoObserver>>,
@@ -102,6 +104,7 @@ impl IosPlatform {
         let state = Rc::new(IosPlatformState {
             application: IosApplicationState::default(),
             embedded,
+            renderer_context: metal_renderer::Context::default(),
             background_executor: BackgroundExecutor::new(dispatcher.clone()),
             foreground_executor: ForegroundExecutor::new(dispatcher),
             text_system,

@@ -23,10 +23,7 @@ use gpui::{
     hosted::{PlatformHostedSurface, PresentTiming},
     px, size,
 };
-use gpui_platform_apple::{
-    main_thread_marker,
-    metal_renderer::{Context as MetalContext, MetalRenderer},
-};
+use gpui_platform_apple::{main_thread_marker, metal_renderer::MetalRenderer};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2::{
@@ -36,7 +33,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSSet, NSValue,
 };
-use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
+use objc2_quartz_core::CAMetalLayer;
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIKeyboardFrameEndUserInfoKey,
     UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIStatusBarStyle,
@@ -178,9 +175,13 @@ define_class!(
             self.setNeedsLayout();
         }
 
-        #[unsafe(method(renderFrame:))]
-        fn render_frame(&self, _display_link: &CADisplayLink) {
-            self.ivars().with_window(IosWindowState::request_frame);
+        #[unsafe(method(safeAreaInsetsDidChange))]
+        fn safe_area_insets_did_change(&self) {
+            unsafe {
+                let _: () = msg_send![super(self), safeAreaInsetsDidChange];
+            }
+            // The insets can change without the size, for example when a bar appears.
+            self.setNeedsLayout();
         }
 
         // This callback also covers iOS 15/16, before UIKit's trait-registration API.
@@ -232,9 +233,20 @@ define_class!(
     }
 
     unsafe impl UIGestureRecognizerDelegate for MetalView {
-        // Only the back-gesture recognizer uses this view as its delegate.
+        // UIKit also asks a touched view about its ancestors' recognizers, such as a navigation
+        // controller's, so only the view's own back gesture is GPUI's to decide.
         #[unsafe(method(gestureRecognizerShouldBegin:))]
         fn gesture_recognizer_should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
+            let view: &UIView = self;
+            let is_back_gesture = recognizer
+                .downcast_ref::<UIScreenEdgePanGestureRecognizer>()
+                .is_some()
+                && recognizer
+                    .view()
+                    .is_some_and(|owner| std::ptr::eq(&*owner, view));
+            if !is_back_gesture {
+                return unsafe { msg_send![super(self), gestureRecognizerShouldBegin: recognizer] };
+            }
             self.ivars()
                 .with_window(|window| window.begin_back_gesture(recognizer))
                 .unwrap_or(false)
@@ -345,7 +357,7 @@ impl IosWindow {
             });
             let frame = CGRect::new(CGPoint::ZERO, container.bounds().size);
             let (view, renderer) =
-                Self::create_metal_view(frame, screen.scale() as f64, main_thread)?;
+                Self::create_metal_view(platform, frame, screen.scale() as f64, main_thread)?;
             container.addSubview(&view);
             return Ok(Self::from_parts(
                 platform,
@@ -374,7 +386,7 @@ impl IosWindow {
         };
 
         let metal_frame = CGRect::new(CGPoint::ZERO, screen_bounds.size);
-        let (view, renderer) = Self::create_metal_view(metal_frame, scale, main_thread)?;
+        let (view, renderer) = Self::create_metal_view(platform, metal_frame, scale, main_thread)?;
 
         // UIKit has no public API for the display's corner radius, but since
         // iOS 26 a view filling the window with a container-concentric corner
@@ -433,6 +445,7 @@ impl IosWindow {
     }
 
     fn create_metal_view(
+        platform: &IosPlatformState,
         frame: CGRect,
         scale: f64,
         main_thread: MainThreadMarker,
@@ -442,7 +455,7 @@ impl IosWindow {
         let layer = view.layer();
         layer.setContentsScale(scale);
         let mut renderer = MetalRenderer::from_layer(
-            MetalContext::default(),
+            platform.renderer_context.clone(),
             layer
                 .downcast_ref::<CAMetalLayer>()
                 .ok_or_else(|| anyhow::anyhow!("UIKit view must have a CAMetalLayer"))?,
@@ -554,7 +567,9 @@ impl IosWindow {
                 }
                 *view_controller.ivars().0.borrow_mut() = window.clone();
             }
-            ViewOwner::Embedder(hosted) => hosted.start(&self.view),
+            ViewOwner::Embedder(hosted) => {
+                hosted.start(window.clone(), &self.screen(), self.view.mtm());
+            }
         }
         *self.view.ivars().0.borrow_mut() = window.clone();
         self.text_input_view.set_window(window);
@@ -596,11 +611,28 @@ impl IosWindowState {
         self.keyboard_height.set(self.keyboard_overlap(hosted));
         let (size, scale) = (self.bounds.get().size, self.scale_factor.get());
         self.handle_layout_change();
-        // Draw at the new size in the transaction that applies it, so UIKit never
-        // stretches the previous frame.
-        if hosted.is_live() && (self.bounds.get().size, self.scale_factor.get()) != (size, scale) {
+        let insets = self.current_insets();
+        let changed = (self.bounds.get().size, self.scale_factor.get()) != (size, scale)
+            || *hosted.insets.borrow() != insets;
+        hosted.insets.replace(insets);
+        // Draw in the transaction that applies the layout, so UIKit never stretches the
+        // previous frame or shows the view before it has one.
+        if hosted.is_live() && (changed || self.force_next_frame.get()) {
             self.render_now(PresentTiming::WithTransaction, false);
         }
+    }
+
+    /// Serves a tick of a hosted window's display link.
+    pub(super) fn request_hosted_frame(&self) {
+        let Some(frames) = self.hosted().and_then(HostedView::frames).cloned() else {
+            return;
+        };
+        frames.begin_frame();
+        // Without a size there is nothing to present. The first layout draws instead.
+        if !self.bounds.get().is_empty() {
+            self.request_frame();
+        }
+        frames.end_frame();
     }
 
     pub(super) fn render_now(&self, timing: PresentTiming, force: bool) -> bool {
@@ -1155,6 +1187,32 @@ impl PlatformWindow for IosWindow {
         true
     }
 
+    fn debug_state(&self) -> serde_json::Value {
+        let Some(frames) = self.hosted().and_then(HostedView::frames) else {
+            return serde_json::Value::Null;
+        };
+        let display_link = frames.debug_state();
+        serde_json::json!({
+            "display_link_attached": display_link.attached,
+            "display_link_paused": display_link.paused,
+        })
+    }
+
+    fn schedule_frame(&self) {
+        if let Some(frames) = self.hosted().and_then(HostedView::frames) {
+            frames.wake();
+        }
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let frames = Rc::downgrade(self.hosted()?.frames()?);
+        Some(Rc::new(move || {
+            if let Some(frames) = frames.upgrade() {
+                frames.wake();
+            }
+        }))
+    }
+
     fn hosted_surface(&self) -> Option<Rc<dyn PlatformHostedSurface>> {
         self.hosted()?;
         Some(Rc::new(IosHostedSurface(Rc::downgrade(&self.state))))
@@ -1215,6 +1273,9 @@ impl PlatformWindow for IosWindow {
                 return;
             }
             hosted.drew.set(true);
+            if let Some(frames) = hosted.frames() {
+                frames.did_present();
+            }
         }
         self.renderer.lock().draw(scene);
     }
