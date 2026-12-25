@@ -818,13 +818,18 @@ impl MetalRenderer {
                         instance_bindings,
                         &command_encoder,
                     ),
-                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(
-                    &scene.surfaces[range.clone()],
-                    range.start,
-                    instance_bindings,
-                    &command_encoder,
-                    surface_textures,
-                ),
+                PrimitiveBatch::Surfaces(range) => {
+                    if let Err(error) = self.draw_surfaces(
+                        &scene.surfaces[range.clone()],
+                        range.start,
+                        instance_bindings,
+                        &command_encoder,
+                        surface_textures,
+                    ) {
+                        command_encoder.endEncoding();
+                        return Err(error);
+                    }
+                }
                 PrimitiveBatch::NativeViews(range) => {
                     self.draw_native_views(range, instance_bindings, &command_encoder)
                 }
@@ -1195,9 +1200,9 @@ impl MetalRenderer {
         instance_bindings: &InstanceBindings,
         command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
         surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
-    ) {
+    ) -> Result<()> {
         if surfaces.is_empty() {
-            return;
+            return Ok(());
         }
 
         // SAFETY: The SurfaceBounds instances match the shader layout and slot.
@@ -1212,13 +1217,7 @@ impl MetalRenderer {
 
         for (index, surface) in surfaces.iter().enumerate() {
             let image_buffer = &surface.image_buffer;
-            // Skip only this surface, so the rest of the window keeps updating.
-            if let Err(error) =
-                self.bind_surface_textures(image_buffer, command_encoder, surface_textures)
-            {
-                log::error!("skipping surface: {error:#}");
-                continue;
-            }
+            self.bind_surface_textures(image_buffer, command_encoder, surface_textures)?;
 
             let texture_size = size(
                 DevicePixels::from(CVPixelBufferGetWidth(image_buffer) as i32),
@@ -1244,12 +1243,11 @@ impl MetalRenderer {
                 );
             }
         }
+        Ok(())
     }
 
     /// Binds the pipeline that draws `image_buffer`'s pixel format, and Metal
     /// textures that sample its planes in place.
-    ///
-    /// Encodes nothing when it returns an error.
     fn bind_surface_textures(
         &self,
         image_buffer: &CVPixelBuffer,
@@ -1290,7 +1288,7 @@ impl MetalRenderer {
             }
             surface_textures.push(texture);
         } else {
-            anyhow::bail!("unsupported pixel format {pixel_format:#x}");
+            anyhow::bail!("unsupported surface pixel format: {pixel_format:#x}");
         }
         Ok(())
     }
@@ -2001,34 +1999,20 @@ mod tests {
     }
 
     #[test]
-    fn surfaces_that_cannot_be_drawn_are_skipped() -> Result<()> {
-        let bounds = Bounds {
-            origin: Point::default(),
-            size: size(ScaledPixels(16.0), ScaledPixels(16.0)),
-        };
-        let mut scene = Scene::default();
-        scene.insert_primitive(gpui::Quad {
-            bounds,
-            content_mask: ContentMask { bounds },
-            background: gpui::red().into(),
-            ..Default::default()
-        });
-        // One in a pixel format surfaces don't support, and one Metal can't make a texture of.
-        scene.insert_primitive(surface_at(
-            0.0,
-            pixel_buffer(kCVPixelFormatType_32ARGB, true),
-        ));
-        scene.insert_primitive(surface_at(
-            0.0,
-            pixel_buffer(kCVPixelFormatType_32BGRA, false),
-        ));
-        scene.finish();
+    fn surfaces_that_cannot_be_drawn_return_an_error() {
+        let unsupported_format = pixel_buffer(kCVPixelFormatType_32ARGB, true);
+        let without_io_surface = pixel_buffer(kCVPixelFormatType_32BGRA, false);
+        for (image_buffer, expected) in [
+            (unsupported_format, "unsupported surface pixel format: 0x20"),
+            (without_io_surface, "creating CoreVideo Metal texture"),
+        ] {
+            let mut scene = Scene::default();
+            scene.insert_primitive(surface_at(0.0, image_buffer));
+            scene.finish();
 
-        let image = render_headless(&scene, 16, 16)?;
-        for (x, y, pixel) in image.enumerate_pixels() {
-            assert_eq!(pixel.0, [255, 0, 0, 255], "pixel at ({x}, {y})");
+            let error = render_headless(&scene, 16, 16).expect_err(expected);
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
         }
-        Ok(())
     }
 
     #[test]

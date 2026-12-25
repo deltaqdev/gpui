@@ -28,7 +28,7 @@ status = "tracking"
 [[change]]
 name = "bgra-surfaces"
 kind = "own"
-summary = "gpui_platform_apple: `Window::paint_surface` draws `kCVPixelFormatType_32BGRA` buffers, and a surface that can't be drawn no longer drops the whole frame."
+summary = "gpui_platform_apple: `Window::paint_surface` draws `kCVPixelFormatType_32BGRA` buffers."
 fork_pr = 2
 upstream_pr = 0
 head_sha = ""
