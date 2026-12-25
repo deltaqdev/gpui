@@ -371,32 +371,32 @@ mod tests {
     }
 
     #[test]
-    fn search_bar_camera_and_back_become_siblings() {
-        // root > search bar (button, no label of its own) > [camera button, back
-        // button, placeholder label]
+    fn buttons_in_an_unlabeled_button_become_siblings() {
+        // root > row (button, no label of its own) > [copy button, delete button,
+        // label]
         let mut tree = update(vec![
             (0, plain(Role::Window, &[1])),
             (1, unlabeled_button(&[2, 3, 4])),
-            (2, button("camera", &[])),
-            (3, button("back", &[])),
-            (4, label("placeholder")),
+            (2, button("copy", &[])),
+            (3, button("delete", &[])),
+            (4, label("text")),
         ]);
         lift_nested_controls(&mut tree);
         assert_eq!(kids(&tree, 0), [1, 2, 3]);
-        assert_eq!(kids(&tree, 1), [4]); // the label stays: it labels the bar
+        assert_eq!(kids(&tree, 1), [4]); // the label stays: it labels the row
         assert_tree(&tree);
     }
 
     #[test]
-    fn a_labeled_search_bar_lists_its_placeholder_too() {
-        // The bar has a label of its own, so the placeholder does not feed it:
+    fn a_labeled_button_lists_its_other_label_too() {
+        // The row has a label of its own, so the other one does not feed it:
         // it comes out, in document order with the buttons.
         let mut tree = update(vec![
             (0, plain(Role::Window, &[1])),
-            (1, button("search", &[2, 3, 4])),
-            (2, button("camera", &[])),
-            (3, label("placeholder")),
-            (4, button("back", &[])),
+            (1, button("row", &[2, 3, 4])),
+            (2, button("copy", &[])),
+            (3, label("text")),
+            (4, button("delete", &[])),
         ]);
         lift_nested_controls(&mut tree);
         assert_eq!(kids(&tree, 0), [1, 2, 3, 4]);
@@ -538,13 +538,13 @@ mod tests {
     }
 
     #[test]
-    fn a_chip_with_a_label_lists_its_badge_and_count() {
-        // The nearby filter chip: a button labeled "filter" holding the text
-        // "filter" again and a badge "new" (a wrapper around two labels).
+    fn a_labeled_button_lists_its_badge_and_count() {
+        // A button labeled "inbox" holding the text
+        // "inbox" again and a badge "new" (a wrapper around two labels).
         let mut tree = update(vec![
             (0, plain(Role::Window, &[1, 6])),
-            (1, button("filter", &[2, 3])),
-            (2, label("filter")),
+            (1, button("inbox", &[2, 3])),
+            (2, label("inbox")),
             (3, plain(Role::GenericContainer, &[4, 5])),
             (4, label("new")),
             (5, label("2")),
@@ -586,7 +586,7 @@ mod tests {
             (1, tab),
             (2, label("tab text")),
             (3, field),
-            (4, label("placeholder")),
+            (4, label("text")),
         ]);
         lift_nested_controls(&mut tree);
         assert_eq!(kids(&tree, 0), [1, 2, 3, 4]);

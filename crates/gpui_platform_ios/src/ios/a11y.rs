@@ -15,8 +15,8 @@
 //! the Metal view.
 //!
 //! `accesskit_ios` makes a node with an action or a value a leaf and hides its
-//! descendants, but GPUI nests controls (a search bar button holds a camera
-//! button), so every tree goes through [`lift_nested_controls`] first: the inner
+//! descendants, but GPUI nests controls (a row that is a button holds a
+//! delete button), so every tree goes through [`lift_nested_controls`] first: the inner
 //! controls become the outer one's following siblings, with their own frames.
 //!
 //! Activation is lazy: the adapter asks GPUI for its tree (the `activation`
