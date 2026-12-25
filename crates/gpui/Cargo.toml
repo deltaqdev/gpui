@@ -190,6 +190,8 @@ proptest.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2.workspace = true
+objc2-core-foundation = { workspace = true, features = ["CFNumber"] }
+objc2-core-video = { workspace = true, features = ["CVBase", "CVPixelBuffer", "CVReturn"] }
 
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
 gpui_platform_web = { path = "../../crates/gpui_platform_web", default-features = false , package = "gpui_platform_web" }
