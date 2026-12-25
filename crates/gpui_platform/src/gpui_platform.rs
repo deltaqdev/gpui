@@ -1,5 +1,4 @@
-//! Convenience crate that re-exports GPUI's platform traits and the
-//! `current_platform` constructor so consumers don't need `#[cfg]` gating.
+#![doc = include_str!("../README.md")]
 
 pub use gpui::Platform;
 
@@ -10,13 +9,23 @@ use std::rc::Rc;
 
 /// Returns a background executor for the current platform.
 pub fn background_executor() -> gpui::BackgroundExecutor {
-    current_platform(true).background_executor()
+    current_platform(true)
+        .foreground_executor()
+        .background_executor()
 }
 
 pub fn application() -> gpui::Application {
     gpui::Application::with_platform(current_platform(false))
 }
 
+/// Returns an app that runs without a display server or GPU.
+///
+/// On Linux, macOS and Windows, its windows lay out, shape text and run frames on a timer, but
+/// show nothing and receive no input from the system. Send them input with
+/// [`gpui::Window::dispatch_event`]. iOS and the web have no headless mode and open real windows.
+///
+/// On Linux and FreeBSD, enable the `text-system`, `wayland` or `x11` feature to shape text. Without
+/// them, every character has the same width.
 pub fn headless() -> gpui::Application {
     gpui::Application::with_platform(current_platform(true))
 }
@@ -81,158 +90,70 @@ pub fn current_platform(headless: bool) -> Rc<dyn Platform> {
     }
 }
 
-/// Returns the current platform's text system for benchmark contexts, built once per
-/// thread and shared by every context on it.
+/// Returns a platform for `gpui::VisualTestAppContext`, which opens native windows without
+/// running the platform's event loop.
 ///
-/// On Linux, builds [`gpui_renderer_wgpu::CosmicTextSystem`] directly so benchmarks get real text
-/// shaping with `--features bench-support` alone, without requiring `x11`/`wayland` or
-/// spawning a full platform dispatcher.
+/// # Panics
+///
+/// Panics if this process can't show windows, for example without a Wayland or X11 display on
+/// Linux and FreeBSD.
+#[cfg(all(feature = "test-support", not(target_family = "wasm")))]
+pub fn visual_test_platform() -> Rc<dyn Platform> {
+    cfg_select! {
+        target_os = "windows" => Rc::new(
+            gpui_platform_windows::WindowsPlatform::connected_for_visual_test()
+                .expect("failed to initialize Windows platform"),
+        ),
+        all(
+            any(target_os = "linux", target_os = "freebsd"),
+            not(target_env = "ohos")
+        ) => gpui_platform_linux::visual_test_platform(),
+        // Apple platforms can open windows without connecting first.
+        _ => current_platform(false),
+    }
+}
+
+/// Returns the current platform's [`current_text_system`] for benchmark contexts, built once
+/// per thread and shared by every context on it.
 #[cfg(feature = "bench-support")]
 pub fn bench_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
     thread_local! {
-        static TEXT_SYSTEM: std::sync::Arc<dyn gpui::PlatformTextSystem> = {
-            #[cfg(target_os = "linux")]
-            {
-                std::sync::Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"))
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                current_platform(true).text_system()
-            }
-        };
+        static TEXT_SYSTEM: std::sync::Arc<dyn gpui::PlatformTextSystem> = current_text_system();
     }
     TEXT_SYSTEM.with(|text_system| text_system.clone())
 }
 
-/// Returns a new [`HeadlessRenderer`] for the current platform, if available.
-#[cfg(any(feature = "bench-support", feature = "test-support"))]
-pub fn current_headless_renderer() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>>
-{
-    #[cfg(target_os = "macos")]
-    {
-        Ok(Some(Box::new(
-            gpui_platform_macos::metal_renderer::MetalHeadlessRenderer::new()?,
-        )))
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        gpui_renderer_wgpu::WgpuHeadlessRenderer::new()
-            .map(|renderer| Some(Box::new(renderer) as Box<dyn gpui::PlatformHeadlessRenderer>))
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        Ok(None)
+/// Returns a new instance of the current platform's real text system, built without a
+/// [`Platform`].
+///
+/// The macOS platform can only be created on the main thread, so tests and benchmarks that exercise text shaping use this instead of
+/// `current_platform(true).text_system()`.
+#[cfg(feature = "text-system")]
+pub fn current_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
+    cfg_select! {
+        target_os = "linux" => {
+            std::sync::Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("IBM Plex Sans"))
+        }
+        target_os = "windows" => {
+            gpui_platform_windows::text_system().expect("failed to create DirectWriteTextSystem")
+        }
+        target_os = "macos" => std::sync::Arc::new(gpui_platform_macos::AppleTextSystem::new()),
+        _ => current_platform(true).text_system(),
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    use super::*;
-    use gpui::{AppContext, Empty, VisualTestAppContext};
-    use std::cell::RefCell;
-    use std::time::Duration;
-
-    // Note: All VisualTestAppContext tests are ignored by default because they require
-    // the macOS main thread. Standard Rust tests run on worker threads, which causes
-    // SIGABRT when interacting with macOS AppKit/Cocoa APIs.
-    //
-    // To run these tests, use:
-    // cargo test -p gpui visual_test_context -- --ignored --test-threads=1
-
-    #[test]
-    #[ignore] // Requires macOS main thread
-    fn test_foreground_tasks_run_with_run_until_parked() {
-        let mut cx = VisualTestAppContext::new(current_platform(false));
-
-        let task_ran = Rc::new(RefCell::new(false));
-
-        // Spawn a foreground task via the App's spawn method
-        // This should use our TestDispatcher, not the MacDispatcher
-        {
-            let task_ran = task_ran.clone();
-            cx.update(|cx| {
-                cx.spawn(async move |_| {
-                    *task_ran.borrow_mut() = true;
-                })
-                .detach();
-            });
-        }
-
-        // The task should not have run yet
-        assert!(!*task_ran.borrow());
-
-        // Run until parked should execute the foreground task
-        cx.run_until_parked();
-
-        // Now the task should have run
-        assert!(*task_ran.borrow());
-    }
-
-    #[test]
-    #[ignore] // Requires macOS main thread
-    fn test_advance_clock_triggers_delayed_tasks() {
-        let mut cx = VisualTestAppContext::new(current_platform(false));
-
-        let task_ran = Rc::new(RefCell::new(false));
-
-        // Spawn a task that waits for a timer
-        {
-            let task_ran = task_ran.clone();
-            let executor = cx.background_executor.clone();
-            cx.update(|cx| {
-                cx.spawn(async move |_| {
-                    executor.timer(Duration::from_millis(500)).await;
-                    *task_ran.borrow_mut() = true;
-                })
-                .detach();
-            });
-        }
-
-        // Run until parked - the task should be waiting on the timer
-        cx.run_until_parked();
-        assert!(!*task_ran.borrow());
-
-        // Advance clock past the timer duration
-        cx.advance_clock(Duration::from_millis(600));
-
-        // Now the task should have completed
-        assert!(*task_ran.borrow());
-    }
-
-    #[test]
-    #[ignore] // Requires macOS main thread - window creation fails on test threads
-    fn test_window_spawn_uses_test_dispatcher() {
-        let mut cx = VisualTestAppContext::new(current_platform(false));
-
-        let task_ran = Rc::new(RefCell::new(false));
-
-        let window = cx
-            .open_offscreen_window_default(|_, cx| cx.new(|_| Empty))
-            .expect("Failed to open window");
-
-        // Spawn a task via window.spawn - this is the critical test case
-        // for tooltip behavior, as tooltips use window.spawn for delayed show
-        {
-            let task_ran = task_ran.clone();
-            cx.update_window(window.into(), |_, window, cx| {
-                window
-                    .spawn(cx, async move |_| {
-                        *task_ran.borrow_mut() = true;
-                    })
-                    .detach();
-            })
-            .ok();
-        }
-
-        // The task should not have run yet
-        assert!(!*task_ran.borrow());
-
-        // Run until parked should execute the foreground task spawned via window
-        cx.run_until_parked();
-
-        // Now the task should have run
-        assert!(*task_ran.borrow());
+/// Returns a new [`HeadlessRenderer`] for the current platform, if available.
+#[cfg(feature = "headless-renderer")]
+pub fn current_headless_renderer() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>>
+{
+    cfg_select! {
+        target_os = "macos" => Ok(Some(Box::new(
+            gpui_platform_macos::metal_renderer::MetalHeadlessRenderer::new()?,
+        ))),
+        target_os = "linux" => Ok(Some(Box::new(gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?))),
+        target_os = "windows" => Ok(Some(Box::new(
+            gpui_platform_windows::D3D11HeadlessRenderer::new()?,
+        ))),
+        _ => Ok(None),
     }
 }
