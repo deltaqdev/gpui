@@ -162,7 +162,7 @@ impl Window {
         self.dispatch_mouse_event(&event, cx);
 
         // A fling into the end bounces instead, see `bounce`.
-        if self.momentum_step_moved != Some(true)
+        if self.momentum_step_moved == Some(false)
             && !self.touch_gestures.has_momentum()
             && let Some(mut overscroll) = self.overscroll_offer.take()
         {
@@ -470,6 +470,28 @@ mod tests {
             let distances = test.bounce(cx, || test.last.get());
             assert_eq!(distances.last(), Some(&200.));
             assert_eq!(test.clicks.get(), 0);
+        }
+    }
+
+    /// Steps below what `Window::record_scroll` records say nothing about the end.
+    #[gpui::test]
+    fn a_tiny_step_between_the_ends_pulls_nothing(cx: &mut TestAppContext) {
+        for tiny in [0.05, -0.05] {
+            for kind in Kind::all() {
+                let test = Test::new(kind, true, cx);
+                test.drag(cx, 250., 42.);
+                test.touch(cx, TouchPhase::Cancelled, 42., None);
+                let before = test.kind.offset();
+                assert_eq!(before, px(-200.));
+
+                let past_slop = f32::signum(tiny) * 8. + tiny;
+                test.touch(cx, TouchPhase::Started, 150., None);
+                test.touch(cx, TouchPhase::Moved, 150. + past_slop, None);
+                test.touch(cx, TouchPhase::Moved, 150. + past_slop + 50., None);
+                assert!(test.update(cx, |window, _| window.overscroll.is_none()));
+                assert!((f32::from(test.kind.offset() - before) - 50.).abs() < 0.2);
+                test.touch(cx, TouchPhase::Cancelled, 0., None);
+            }
         }
     }
 
