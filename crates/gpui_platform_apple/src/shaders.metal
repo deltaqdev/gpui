@@ -968,6 +968,14 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
   return ycbcrToRGBTransform * ycbcr;
 }
 
+// Surfaces draw opaque, so alpha is ignored.
+fragment float4 bgra_surface_fragment(SurfaceFragmentInput input [[stage_in]],
+                                      texture2d<float> bgra_texture
+                                      [[texture(SurfaceInputIndex_BgraTexture)]]) {
+  constexpr sampler texture_sampler(mag_filter::linear, min_filter::linear);
+  return float4(bgra_texture.sample(texture_sampler, input.texture_position).rgb, 1.0);
+}
+
 struct NativeViewVertexOutput {
   float4 position [[position]];
 };

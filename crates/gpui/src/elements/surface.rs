@@ -31,6 +31,8 @@ pub struct Surface {
 }
 
 /// Create a new surface element.
+///
+/// Draws IOSurface-backed `420f` and `32BGRA` buffers: see [`Window::paint_surface`].
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn surface(source: impl Into<SurfaceSource>) -> Surface {
     Surface {

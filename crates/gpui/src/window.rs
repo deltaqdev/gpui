@@ -6030,6 +6030,9 @@ impl Window {
 
     /// Paint a surface into the scene for the next frame at the current z-index.
     ///
+    /// Draws IOSurface-backed `420f` and `32BGRA` buffers, always opaque. Any
+    /// other buffer is a bug in the caller, and drops the whole frame.
+    ///
     /// This method should only be called as part of the paint phase of element drawing.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub fn paint_surface(

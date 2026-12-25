@@ -1,0 +1,37 @@
+# Every change the `rexa` branch carries on top of zed-industries/gpui.
+# See deltaq/CONVENTIONS.md. Append new entries at the end. Field reference:
+#
+# [[change]]
+# name = "bgra-surfaces"       # branch is port/<name>, change/<name> or adopt/pr-<n>
+# kind = "own"                 # "own": a DeltaQ change
+#                              # "upstream-pr": someone else's upstream PR merged early
+# summary = "..."              # the line RELEASE_NOTES.md would get: what an
+#                              # application notices, or what the change does
+# fork_pr = 2                  # deltaqdev/gpui PR that merged it into rexa
+# upstream_pr = 0              # zed-industries/gpui PR, 0 while there is none
+# head_sha = ""                # upstream-pr only: the PR head merged into rexa
+# ported_from = []             # deltaqdev/gpui-zed commits it was ported from
+# files = ["crates/gpui/src/window.rs"]   # upstream paths touched; syncs conflict only here
+# status = "tracking"          # tracking | merged-upstream | closed-upstream | done
+
+[[change]]
+name = "fork-workflow"
+kind = "own"
+summary = "Point agents at the fork conventions from `AGENTS.md`."
+fork_pr = 4
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["AGENTS.md"]
+status = "tracking"
+
+[[change]]
+name = "bgra-surfaces"
+kind = "own"
+summary = "gpui_platform_apple: `Window::paint_surface` draws `kCVPixelFormatType_32BGRA` buffers."
+fork_pr = 2
+upstream_pr = 0
+head_sha = ""
+ported_from = ["f0d59ad996", "a1edeaee33"]
+files = ["crates/gpui/Cargo.toml", "crates/gpui/examples/README.md", "crates/gpui/src/elements/surface.rs", "crates/gpui/src/window.rs", "crates/gpui_platform_apple/src/metal_renderer.rs", "crates/gpui_platform_apple/src/shaders.metal", "docs/src/examples.md"]
+status = "tracking"
