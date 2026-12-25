@@ -283,7 +283,11 @@ fn is_readable_trait(value: &CFType) -> bool {
 }
 
 /// The value of a font trait, or zero if it isn't stored as a number (see `is_readable_trait`).
-pub(crate) fn trait_number(traits: &CTFontTraits, key: CFStringRef) -> f64 {
+///
+/// # Safety
+///
+/// `key` must be a live `CFString`, such as one of Core Text's trait keys.
+pub(crate) unsafe fn trait_number(traits: &CTFontTraits, key: CFStringRef) -> f64 {
     traits
         .find(key)
         .and_then(|value| value.downcast::<CFNumber>()?.to_f64())

@@ -753,8 +753,8 @@ impl IosWindowState {
 
     /// Watches for the scene around a hosted view returning to the foreground.
     fn register_scene_observers(self: &Rc<Self>) {
-        // SAFETY: The names are constants UIKit exports, and the observers are removed when
-        // the window drops.
+        // SAFETY: The names are constants UIKit exports. UIKit posts scene notifications on the
+        // main thread, where the window lives, and the observers are removed when it drops.
         unsafe {
             for name in [
                 UISceneWillEnterForegroundNotification,
