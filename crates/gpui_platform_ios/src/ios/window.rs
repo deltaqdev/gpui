@@ -580,13 +580,9 @@ impl IosWindow {
             }
             ViewOwner::Embedder(hosted) => {
                 let platform = self.platform.upgrade();
-                hosted.keyboard_frame.set(platform.and_then(|platform| {
-                    if std::env::var_os("X_OFF").is_some() {
-                        None
-                    } else {
-                        platform.keyboard_frame.get()
-                    }
-                }));
+                hosted
+                    .keyboard_frame
+                    .set(platform.and_then(|platform| platform.keyboard_frame.get()));
                 self.keyboard_height.set(self.keyboard_overlap(hosted));
                 hosted.start(window.clone(), &self.screen(), self.view.mtm());
                 self.state.register_scene_observers();
