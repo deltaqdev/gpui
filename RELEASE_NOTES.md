@@ -42,8 +42,6 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
-- gpui_renderer_d3d11: Cross-compiling for Windows from macOS or Linux compiles shaders with the program `GPUI_FXC_PATH` names, such as `fxc.exe` under Wine. ([#1](https://github.com/deltaqdev/gpui/pull/1))
-
 ### Changed
 
 ### Fixed
