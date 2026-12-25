@@ -200,3 +200,14 @@ head_sha = "6ef1bd8bd3e27fab6bed02e3832ad5ff51015b5b"
 ported_from = []
 files = ["crates/gpui/src/gestures.rs"]
 status = "merged-upstream"
+
+[[change]]
+name = "ios-hide-keyboard-view"
+kind = "own"
+summary = "gpui_platform_ios: Assistive technologies no longer find an empty text area in each window while no text field has the focus."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui_platform_ios/src/ios/text_input.rs"]
+status = "tracking"

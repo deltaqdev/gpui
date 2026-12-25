@@ -142,6 +142,13 @@ define_class!(
                 && self.ivars().keyboard_eligible.get()
         }
 
+        // The view only takes the keyboard's input. While it doesn't, assistive technologies
+        // would find an empty text area in the corner of the window.
+        #[unsafe(method(accessibilityElementsHidden))]
+        fn accessibility_elements_hidden(&self) -> bool {
+            !self.isFirstResponder()
+        }
+
         #[unsafe(method(resignFirstResponder))]
         fn resign_first_responder(&self) -> bool {
             let was_first_responder = self.isFirstResponder();
@@ -907,10 +914,14 @@ pub(super) mod tests {
         // This fixture has no GPUI handler; permit native responder activation
         // directly to isolate UIKit-driven resignation from document queries.
         view.ivars().keyboard_eligible.set(true);
+        let is_hidden = || -> bool { unsafe { msg_send![&view, accessibilityElementsHidden] } };
+        assert!(is_hidden());
         assert!(view.becomeFirstResponder());
         assert!(view.isFirstResponder());
+        assert!(!is_hidden());
         assert!(view.resignFirstResponder());
         assert!(!view.isFirstResponder());
+        assert!(is_hidden());
         assert!(
             !view.ivars().keyboard_desired.get(),
             "native resignation must cancel the outstanding keyboard request"
