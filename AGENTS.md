@@ -95,8 +95,8 @@ it differs from the rules above, it wins.
   branch rather than rebasing.
 - Fork-only files live in `deltaq/`, `.agents/skills/deltaq-*` and this section.
   Don't create them anywhere else.
-- Use only the skills in `.agents/skills/` with a `deltaq-` prefix, and give new
-  ones the same prefix. The others are upstream's, and some act on
-  zed-industries/gpui, like `merge`.
+- In `.agents/skills/`, use only the `deltaq-` skills, `gpui-test` and
+  `gpui-bench`. The others are upstream's, and some act on zed-industries/gpui,
+  like `merge`. Give new skills the `deltaq-` prefix.
 - Fork CI runs only the docs checks. Run the tests yourself, list them in the
   pull request, and name the platforms you did not build.
