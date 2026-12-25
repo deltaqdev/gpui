@@ -11464,6 +11464,74 @@ mod tests {
     }
 
     #[gpui::test]
+    fn active_styles_need_nothing_else_to_show(cx: &mut TestAppContext) {
+        struct Page(Rc<Cell<[bool; 2]>>);
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let probe = |index: usize| {
+                    let pressed = self.0.clone();
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            let mut state = pressed.get();
+                            state[index] = window.text_style().color == crate::red();
+                            pressed.set(state);
+                        },
+                    )
+                };
+                div()
+                    .id("row")
+                    .group("row")
+                    .size_full()
+                    .text_color(crate::black())
+                    .child(
+                        div()
+                            .id("active")
+                            .size(px(100.))
+                            .active(|style| style.text_color(crate::red()))
+                            .child(probe(0)),
+                    )
+                    .child(
+                        div()
+                            .id("group-active")
+                            .size(px(100.))
+                            .group_active("row", |style| style.text_color(crate::red()))
+                            .child(probe(1)),
+                    )
+            }
+        }
+
+        let pressed = Rc::new(Cell::default());
+        let window = cx.add_window(|_, _| Page(pressed.clone()));
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            pressed.get()
+        };
+        assert_eq!(draw(cx), [false, false]);
+        dispatch_touch(window, cx, TouchId(1), TouchPhase::Started, 50.);
+        cx.executor()
+            .advance_clock(crate::window::TOUCH_PRESS_DELAY);
+        cx.run_until_parked();
+        assert_eq!(draw(cx), [true, true]);
+        dispatch_touch(window, cx, TouchId(1), TouchPhase::Cancelled, 50.);
+        assert_eq!(draw(cx), [false, false]);
+
+        cx.update_window(window.into(), |_, window, cx| {
+            let event = MouseDownEvent {
+                position: point(px(50.), px(50.)),
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        })
+        .unwrap();
+        assert_eq!(draw(cx), [true, true]);
+    }
+
+    #[gpui::test]
     fn a_fling_nothing_scrolls_for_ends(cx: &mut TestAppContext) {
         /// Scrolls by whole lines of 20 px, like a terminal, if at all.
         struct Page {

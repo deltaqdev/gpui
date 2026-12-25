@@ -266,3 +266,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/elements/list.rs", "crates/gpui/src/elements/uniform_list.rs", "crates/gpui/src/gestures.rs", "crates/gpui/src/window.rs", "crates/gpui/src/window/overscroll.rs", "crates/gpui_platform_ios/src/ios/platform.rs"]
 status = "tracking"
+
+[[change]]
+name = "active-style-hitbox"
+kind = "own"
+summary = "gpui: `active` and `group_active` styles show on elements that have no other mouse listener or style."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/elements/div.rs"]
+status = "tracking"
