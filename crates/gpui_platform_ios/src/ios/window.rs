@@ -579,6 +579,15 @@ impl IosWindow {
                 *view_controller.ivars().0.borrow_mut() = window.clone();
             }
             ViewOwner::Embedder(hosted) => {
+                let platform = self.platform.upgrade();
+                hosted.keyboard_frame.set(platform.and_then(|platform| {
+                    if std::env::var_os("X_OFF").is_some() {
+                        None
+                    } else {
+                        platform.keyboard_frame.get()
+                    }
+                }));
+                self.keyboard_height.set(self.keyboard_overlap(hosted));
                 hosted.start(window.clone(), &self.screen(), self.view.mtm());
                 self.state.register_scene_observers();
             }
@@ -784,51 +793,13 @@ impl IosWindowState {
     }
 
     fn register_keyboard_observers(self: &Rc<Self>) {
-        unsafe {
-            let notification_center = NSNotificationCenter::defaultCenter();
-
-            let window = Rc::downgrade(self);
-            let frame_change_block =
-                block2::RcBlock::new(move |notification: NonNull<NSNotification>| {
-                    let Some(user_info) = notification.as_ref().userInfo() else {
-                        return;
-                    };
-                    let Some(frame_value) = user_info.objectForKey(UIKeyboardFrameEndUserInfoKey)
-                    else {
-                        return;
-                    };
-                    let Some(frame_value) = frame_value.downcast_ref::<NSValue>() else {
-                        return;
-                    };
-                    let frame = frame_value.CGRectValue();
-                    if let Some(window) = window.upgrade() {
-                        window.set_keyboard_frame(Some(frame));
-                    }
-                });
-
-            let window = Rc::downgrade(self);
-            let hide_block = block2::RcBlock::new(move |_notification: NonNull<NSNotification>| {
-                if let Some(window) = window.upgrade() {
-                    window.set_keyboard_frame(None);
-                }
-            });
-
-            let frame_observer = notification_center.addObserverForName_object_queue_usingBlock(
-                Some(UIKeyboardWillChangeFrameNotification),
-                None,
-                None,
-                &frame_change_block,
-            );
-            let hide_observer = notification_center.addObserverForName_object_queue_usingBlock(
-                Some(UIKeyboardWillHideNotification),
-                None,
-                None,
-                &hide_block,
-            );
-            self.notification_observers
-                .borrow_mut()
-                .extend([frame_observer, hide_observer]);
-        }
+        let window = Rc::downgrade(self);
+        let observers = observe_keyboard_frame(move |frame| {
+            if let Some(window) = window.upgrade() {
+                window.set_keyboard_frame(frame);
+            }
+        });
+        self.notification_observers.borrow_mut().extend(observers);
     }
 
     /// Delivers a UIKit touch through GPUI's platform-neutral touch API.
@@ -1162,6 +1133,52 @@ impl IosWindowState {
 
         self.resize_callback
             .with(|callback| callback(new_size, new_scale));
+    }
+}
+
+/// Calls back with the keyboard's frame in screen coordinates whenever it changes, and with
+/// `None` when the keyboard hides. The caller removes the observers.
+pub(super) fn observe_keyboard_frame(
+    on_change: impl Fn(Option<CGRect>) + 'static,
+) -> [Retained<ProtocolObject<dyn NSObjectProtocol>>; 2] {
+    let on_change = Rc::new(on_change);
+    let on_hide = on_change.clone();
+    let frame_change_block = block2::RcBlock::new(move |notification: NonNull<NSNotification>| {
+        // SAFETY: The notification lives for the call, and the key is a constant UIKit exports.
+        let (user_info, key) = unsafe {
+            (
+                notification.as_ref().userInfo(),
+                UIKeyboardFrameEndUserInfoKey,
+            )
+        };
+        let Some(frame) = user_info.and_then(|info| info.objectForKey(key)) else {
+            return;
+        };
+        if let Some(frame) = frame.downcast_ref::<NSValue>() {
+            // SAFETY: UIKit documents this value as a `CGRect`.
+            on_change(Some(unsafe { frame.CGRectValue() }));
+        }
+    });
+    let hide_block = block2::RcBlock::new(move |_: NonNull<NSNotification>| on_hide(None));
+
+    let notification_center = NSNotificationCenter::defaultCenter();
+    // SAFETY: The names are constants UIKit exports, and the blocks take the notification that
+    // the center passes. UIKit posts both on the main thread, where the callback belongs.
+    unsafe {
+        [
+            notification_center.addObserverForName_object_queue_usingBlock(
+                Some(UIKeyboardWillChangeFrameNotification),
+                None,
+                None,
+                &frame_change_block,
+            ),
+            notification_center.addObserverForName_object_queue_usingBlock(
+                Some(UIKeyboardWillHideNotification),
+                None,
+                None,
+                &hide_block,
+            ),
+        ]
     }
 }
 

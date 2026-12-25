@@ -9,7 +9,7 @@
 //! - System keyboard handling differs significantly
 
 use super::{CallbackSlot, application::IosApplicationState};
-use super::{IosDisplay, IosWindow};
+use super::{IosDisplay, IosWindow, window::observe_keyboard_frame};
 use anyhow::anyhow;
 use block2::RcBlock;
 use futures::{
@@ -28,6 +28,7 @@ use gpui_platform_apple::{
     process_info::{self, ProcessInfoObserver},
 };
 use objc2::{MainThreadOnly, rc::Retained, runtime::ProtocolObject};
+use objc2_core_foundation::CGRect;
 use objc2_foundation::{
     NSBundle, NSDictionary, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
 };
@@ -39,7 +40,7 @@ use objc2_ui_kit::{
 // Match UIScreen enumeration, including displays without a connected scene.
 use objc2_ui_kit::{UIScreenDidConnectNotification, UIScreenDidDisconnectNotification};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -58,7 +59,10 @@ pub(crate) struct IosPlatformState {
     text_system: Arc<dyn PlatformTextSystem>,
     thermal_observer: RefCell<Option<ProcessInfoObserver>>,
     power_mode_observer: RefCell<Option<ProcessInfoObserver>>,
-    display_observers: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
+    notification_observers: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
+    /// The keyboard's last known frame in screen coordinates, while it is shown. A window
+    /// that opens after the keyboard reads it here, since UIKit doesn't tell it again.
+    pub(super) keyboard_frame: Cell<Option<CGRect>>,
     display_task: RefCell<Option<Task<()>>>,
     displays_changed_callback: CallbackSlot<Box<dyn FnMut()>>,
 }
@@ -110,7 +114,8 @@ impl IosPlatform {
             text_system,
             thermal_observer: RefCell::new(None),
             power_mode_observer: RefCell::new(None),
-            display_observers: RefCell::new(Vec::new()),
+            notification_observers: RefCell::new(Vec::new()),
+            keyboard_frame: Cell::new(None),
             display_task: RefCell::new(None),
             displays_changed_callback: CallbackSlot::default(),
         });
@@ -131,7 +136,7 @@ impl IosPlatform {
             ] {
                 let observer = NSNotificationCenter::defaultCenter()
                     .addObserverForName_object_queue_usingBlock(Some(name), None, None, &block);
-                state.display_observers.borrow_mut().push(observer);
+                state.notification_observers.borrow_mut().push(observer);
             }
         }
         let weak_state = Rc::downgrade(&state);
@@ -143,6 +148,14 @@ impl IosPlatform {
             }
         });
         state.display_task.replace(Some(task));
+
+        let platform = Rc::downgrade(&state);
+        let observers = observe_keyboard_frame(move |frame| {
+            if let Some(platform) = platform.upgrade() {
+                platform.keyboard_frame.set(frame);
+            }
+        });
+        state.notification_observers.borrow_mut().extend(observers);
         Self(state)
     }
 
@@ -530,7 +543,7 @@ impl Platform for IosPlatform {
 
 impl Drop for IosPlatformState {
     fn drop(&mut self) {
-        for observer in self.display_observers.get_mut().drain(..) {
+        for observer in self.notification_observers.get_mut().drain(..) {
             unsafe { NSNotificationCenter::defaultCenter().removeObserver(observer.as_ref()) };
         }
     }

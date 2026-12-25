@@ -112,6 +112,13 @@ mod app {
                     .child(label)
             };
             let insets = window.insets();
+            if self.renders == 1 && std::env::var_os("HOSTED_EXAMPLE_LOG").is_some() {
+                let keyboard = insets.ime.bottom;
+                eprintln!(
+                    "hosted example: {} first drawn over a keyboard of {keyboard}",
+                    self.name
+                );
+            }
             let depth = self.depth;
             let entity = cx.entity();
             let focus = self.focus.clone();
