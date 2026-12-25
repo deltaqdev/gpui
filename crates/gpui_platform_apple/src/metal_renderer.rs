@@ -37,6 +37,7 @@ use parking_lot::Mutex;
 
 #[cfg(feature = "bench-support")]
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use std::{cell::Cell, mem, mem::MaybeUninit, ops::Range, ptr, slice, sync::Arc};
 
 #[cfg(not(feature = "runtime_shaders"))]
@@ -557,7 +558,10 @@ impl MetalRenderer {
             self.shows_native_views = shows_native_views;
             layer.setOpaque(self.opaque && !shows_native_views);
         }
-        let Some(drawable) = layer.nextDrawable() else {
+        let waited = Instant::now();
+        let drawable = layer.nextDrawable();
+        self.warn_after_long_wait("nextDrawable", waited);
+        let Some(drawable) = drawable else {
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",
                 layer.drawableSize()
@@ -582,11 +586,25 @@ impl MetalRenderer {
 
         if self.presents_with_transaction {
             command_buffer.commit();
+            let waited = Instant::now();
             command_buffer.waitUntilScheduled();
+            self.warn_after_long_wait("waitUntilScheduled", waited);
             drawable.present();
         } else {
             command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
             command_buffer.commit();
+        }
+    }
+
+    /// Names the call that held up the main thread, which otherwise looks like a slow frame.
+    fn warn_after_long_wait(&self, call: &str, since: Instant) {
+        let waited = since.elapsed();
+        if cfg!(target_os = "ios") && waited > Duration::from_millis(100) {
+            log::warn!(
+                "{call} held up a frame for {} ms (presents with transaction: {})",
+                waited.as_millis(),
+                self.presents_with_transaction
+            );
         }
     }
 
