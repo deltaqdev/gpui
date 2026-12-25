@@ -3604,7 +3604,7 @@ impl Interactivity {
                     }
                     scroll_offset.y += delta_y;
                     scroll_offset.x += delta_x;
-                    // The next prepaint clamps the offset. A step past the end moves nothing.
+                    // A step past the end moves nothing.
                     let clamp = |offset: Point<Pixels>| {
                         point(
                             offset.x.clamp(-scroll_max.x, px(0.)),
@@ -3612,11 +3612,15 @@ impl Interactivity {
                         )
                     };
                     let moved = clamp(*scroll_offset) - clamp(old_scroll_offset);
-                    window.record_scroll(
-                        delta_x.abs().max(delta_y.abs()),
-                        moved.x.abs().max(moved.y.abs()),
-                    );
-                    if *scroll_offset != old_scroll_offset {
+                    if scroll_max != Point::default() {
+                        window.record_scroll(
+                            delta_x.abs().max(delta_y.abs()),
+                            moved.x.abs().max(moved.y.abs()),
+                        );
+                    }
+                    if moved == Point::default() {
+                        *scroll_offset = old_scroll_offset;
+                    } else {
                         cx.notify(current_view);
                     }
                 }

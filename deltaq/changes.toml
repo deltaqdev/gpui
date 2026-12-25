@@ -72,7 +72,7 @@ status = "merged-upstream"
 [[change]]
 name = "fling-ends-with-content"
 kind = "own"
-summary = "gpui: A fling ends when the content it scrolls reaches its end. Before, momentum ran on unseen, sometimes for seconds, and the next touch caught it instead of tapping. So does a fling over content that doesn't scroll."
+summary = "gpui: A fling ends when the content it scrolls reaches its end. Before, momentum ran on unseen, sometimes for seconds, and the next touch caught it instead of tapping. So does a fling over content that doesn't scroll. Scrolling past an end no longer redraws."
 fork_pr = 0
 upstream_pr = 0
 head_sha = ""
@@ -94,7 +94,7 @@ status = "tracking"
 [[change]]
 name = "accessibility-cached-views"
 kind = "own"
-summary = "gpui: Views drawn with `.cached()` no longer vanish from the accessibility tree on frames that reuse them."
+summary = "gpui: Views drawn with `.cached()` no longer vanish from the accessibility tree on frames that reuse them. While an assistive technology is active, no cached view is reused, on all platforms, which makes frames slower to draw."
 fork_pr = 0
 upstream_pr = 0
 head_sha = ""

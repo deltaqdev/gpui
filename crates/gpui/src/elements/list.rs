@@ -876,7 +876,9 @@ impl StateInner {
             (self.items.summary().height + padding.top + padding.bottom - height).max(px(0.));
         let old_scroll_top = self.scroll_top(scroll_top).clamp(px(0.), scroll_max);
         let new_scroll_top = (old_scroll_top - delta).clamp(px(0.), scroll_max);
-        window.record_scroll(delta, new_scroll_top - old_scroll_top);
+        if scroll_max > px(0.) {
+            window.record_scroll(delta, new_scroll_top - old_scroll_top);
+        }
         *scroll_top = self.list_offset_at_y(new_scroll_top);
 
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
@@ -906,7 +908,9 @@ impl StateInner {
             );
         }
 
-        cx.notify(current_view);
+        if new_scroll_top != old_scroll_top {
+            cx.notify(current_view);
+        }
     }
 
     fn logical_scroll_top(&self) -> ListOffset {

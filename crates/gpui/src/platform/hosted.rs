@@ -16,6 +16,8 @@ pub struct HostedTarget {
 }
 
 impl HostedTarget {
+    /// Names `handle` as the native view to draw into, used as `attach` says.
+    ///
     /// # Safety
     ///
     /// `handle` must refer to a live native view of this process, and the target must
