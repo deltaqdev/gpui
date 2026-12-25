@@ -301,9 +301,49 @@ mod app {
         control: Rc<dyn PlatformHostedSurface>,
         /// Whether UIKit shows the screen, which stays true in the background.
         appeared: Cell<bool>,
+        name: String,
     }
 
     impl Surface {
+        /// # Safety
+        ///
+        /// `view` must outlive the surface.
+        unsafe fn open(view: &UIView, name: String, depth: usize) -> Rc<Self> {
+            let handle = UiKitWindowHandle::new(NonNull::from(view).cast());
+            // SAFETY: The caller keeps the view alive until the surface closes in `drop`.
+            let target =
+                unsafe { HostedTarget::new(RawWindowHandle::UiKit(handle), HostedAttach::Child) };
+            let surface = GPUI.with(|gpui| {
+                let (app, taps) = gpui.get().expect("GPUI starts before the first scene");
+                let (taps, title) = (taps.clone(), name.clone());
+                let window = app
+                    .open_window(
+                        WindowOptions {
+                            kind: WindowKind::Hosted(target),
+                            inactive_frame_interval: None,
+                            ..Default::default()
+                        },
+                        |window, cx| cx.new(|cx| Screen::new(title, depth, taps, window, cx)),
+                    )
+                    .expect("opening a hosted window");
+                let control = app
+                    .update(|cx| window.update(cx, |_, window, _| window.hosted_surface()))
+                    .expect("the window was just opened")
+                    .expect("a hosted window has a surface");
+                Rc::new(Self {
+                    window,
+                    control,
+                    appeared: Cell::new(true),
+                    name,
+                })
+            });
+            SURFACES.with_borrow_mut(|surfaces| {
+                surfaces.retain(|surface| surface.strong_count() > 0);
+                surfaces.push(Rc::downgrade(&surface));
+            });
+            surface
+        }
+
         fn set_state(&self, state: HostedSurfaceState) {
             self.control.set_state(state);
             self.control.set_active(state == HostedSurfaceState::Live);
@@ -331,38 +371,8 @@ mod app {
                 }
                 let (name, depth) = (self.ivars().name.clone(), self.ivars().depth);
                 let view = self.view().expect("UIKit loads the view first");
-                let handle = UiKitWindowHandle::new(NonNull::from(&*view).cast());
-                // SAFETY: The surface closes in `Drop`, while this controller still owns the view.
-                let target = unsafe {
-                    HostedTarget::new(RawWindowHandle::UiKit(handle), HostedAttach::Child)
-                };
-                let surface = GPUI.with(|gpui| {
-                    let (app, taps) = gpui.get().expect("GPUI starts before the first scene");
-                    let taps = taps.clone();
-                    let window = app
-                        .open_window(
-                            WindowOptions {
-                                kind: WindowKind::Hosted(target),
-                                inactive_frame_interval: None,
-                                ..Default::default()
-                            },
-                            |window, cx| cx.new(|cx| Screen::new(name, depth, taps, window, cx)),
-                        )
-                        .expect("opening a hosted window");
-                    let control = app
-                        .update(|cx| window.update(cx, |_, window, _| window.hosted_surface()))
-                        .expect("the window was just opened")
-                        .expect("a hosted window has a surface");
-                    Rc::new(Surface {
-                        window,
-                        control,
-                        appeared: Cell::new(true),
-                    })
-                });
-                SURFACES.with_borrow_mut(|surfaces| {
-                    surfaces.retain(|surface| surface.strong_count() > 0);
-                    surfaces.push(Rc::downgrade(&surface));
-                });
+                // SAFETY: This controller drops the surface while it still owns the view.
+                let surface = unsafe { Surface::open(&view, name, depth) };
                 if self.ivars().surface.set(surface).is_err() {
                     unreachable!("a view loads once");
                 }
@@ -419,6 +429,8 @@ mod app {
         children: OnceCell<[Retained<ScreenController>; 2]>,
         button: OnceCell<Retained<UIButton>>,
         lowered: Cell<bool>,
+        /// With `HOSTED_EXAMPLE_COVER`, what the native button opens over the lower half.
+        cover: OnceCell<(Rc<Surface>, Retained<UIView>)>,
     }
 
     define_class!(
@@ -479,6 +491,10 @@ mod app {
                 let lowered = !self.ivars().lowered.get();
                 self.ivars().lowered.set(lowered);
                 eprintln!("hosted example: native button tapped");
+                if std::env::var_os("HOSTED_EXAMPLE_COVER").is_some() {
+                    self.cover();
+                    return;
+                }
                 if let Some([_, lower]) = self.ivars().children.get() {
                     lower.setOverrideUserInterfaceStyle(if lowered {
                         UIUserInterfaceStyle::Dark
@@ -507,10 +523,36 @@ mod app {
                 children: OnceCell::new(),
                 button: OnceCell::new(),
                 lowered: Cell::new(false),
+                cover: OnceCell::new(),
             });
             let this: Retained<Self> = unsafe { msg_send![super(this), init] };
             this.setTitle(Some(&NSString::from_str("Two surfaces")));
             this
+        }
+
+        /// Opens a surface in a view that is in the window already, laid out while hidden and
+        /// shown in the same turn, the way a tab bar opens a tab on the first visit.
+        fn cover(&self) {
+            let (Some(view), None) = (self.view(), self.ivars().cover.get()) else {
+                return;
+            };
+            let host = UIView::new(self.mtm());
+            let size = view.bounds().size;
+            let half = size.height / 2.;
+            host.setFrame(CGRect::new(
+                CGPoint::new(0., half),
+                CGSize::new(size.width, half),
+            ));
+            host.setHidden(true);
+            view.addSubview(&host);
+            // SAFETY: The cell drops the surface before the view.
+            let surface = unsafe { Surface::open(&host, "Cover".into(), self.ivars().depth + 1) };
+            host.layoutIfNeeded();
+            surface.set_state(HostedSurfaceState::Live);
+            host.setHidden(false);
+            // The layout above presented with the transaction of this turn.
+            surface.control.render_now(PresentTiming::Immediate, true);
+            let _ = self.ivars().cover.set((surface, host));
         }
 
         fn place(&self) {
@@ -539,18 +581,14 @@ mod app {
         }
     }
 
-    impl Drop for ScreenState {
+    impl Drop for Surface {
         fn drop(&mut self) {
-            let Some(surface) = self.surface.take() else {
-                return;
-            };
             GPUI.with(|gpui| {
                 let (app, _) = gpui.get().expect("GPUI outlives its screens");
                 app.update(|cx| {
-                    surface
-                        .window
+                    self.window
                         .update(cx, |_, window, _| window.remove_window())
-                        .expect("only the controller closes its window");
+                        .expect("only this closes the window");
                 });
             });
             eprintln!("hosted example: {} closed", self.name);
@@ -580,8 +618,7 @@ mod app {
             } else {
                 HostedSurfaceState::Frozen
             });
-            // Not needed, but iOS then loses both frames, which shows that the window
-            // recovers by itself.
+            // Not needed, but shows that a second present in the same turn loses no frame.
             if foreground
                 && surface.appeared.get()
                 && std::env::var_os("HOSTED_EXAMPLE_PRESENT_TWICE").is_some()

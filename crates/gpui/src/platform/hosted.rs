@@ -57,7 +57,8 @@ pub enum HostedSurfaceState {
 /// When a frame drawn by [`PlatformHostedSurface::render_now`] reaches the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresentTiming {
-    /// As soon as the GPU finishes it.
+    /// As soon as the GPU finishes it, or after an earlier frame that still waits for its
+    /// transaction.
     Immediate,
     /// Together with the native layout changes of the current transaction, on platforms
     /// that have one.

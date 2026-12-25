@@ -638,6 +638,13 @@ impl IosWindowState {
         if !self.bounds.get().is_empty() {
             self.request_frame();
         }
+        // The tick can come before the transaction of an earlier frame commits, so its own
+        // frame still uses the transaction.
+        let mut renderer = self.renderer.lock();
+        if renderer.presents_with_transaction() {
+            renderer.set_presents_with_transaction(false);
+        }
+        drop(renderer);
         frames.end_frame();
     }
 
@@ -646,10 +653,15 @@ impl IosWindowState {
             return false;
         };
         hosted.drew.set(false);
-        let with_transaction = timing == PresentTiming::WithTransaction;
-        self.renderer
-            .lock()
-            .set_presents_with_transaction(with_transaction);
+        {
+            // A frame presented at once, while an earlier one waits for its transaction to
+            // commit, leaves the layer empty. So the layer stays in that mode until the next
+            // tick of the display link has drawn.
+            let mut renderer = self.renderer.lock();
+            let with_transaction =
+                timing == PresentTiming::WithTransaction || renderer.presents_with_transaction();
+            renderer.set_presents_with_transaction(with_transaction);
+        }
         self.request_frame_callback.with(|callback| {
             callback(RequestFrameOptions {
                 require_presentation: true,
@@ -657,7 +669,6 @@ impl IosWindowState {
                 ..Default::default()
             });
         });
-        self.renderer.lock().set_presents_with_transaction(false);
         let drew = hosted.drew.get();
         if drew {
             self.force_next_frame.set(false);
