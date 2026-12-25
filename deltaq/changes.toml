@@ -134,3 +134,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui/src/elements/div.rs"]
 status = "tracking"
+
+[[change]]
+name = "ios-font-traits"
+kind = "own"
+summary = "gpui_platform_apple: Fonts with regular weight, normal width or no slant load on iOS. Before, only the system font did, and an unknown family panicked for want of a fallback. The system font's medium weight no longer draws as regular there."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui_platform_apple/src/open_type.rs", "crates/gpui_platform_apple/src/text_system.rs"]
+status = "tracking"

@@ -11,8 +11,8 @@ use core_foundation::{
 };
 use core_foundation_sys::locale::CFLocaleCopyPreferredLanguages;
 use core_text::font_descriptor::{
-    TraitAccessors, kCTFontFamilyNameAttribute, kCTFontItalicTrait, kCTFontSlantTrait,
-    kCTFontTraitsAttribute, kCTFontWeightTrait,
+    kCTFontFamilyNameAttribute, kCTFontItalicTrait, kCTFontSlantTrait, kCTFontTraitsAttribute,
+    kCTFontWeightTrait,
 };
 use core_text::{
     font::{CTFont, cascade_list_for_languages},
@@ -24,6 +24,8 @@ use core_text::{
 use font_kit::font::Font as FontKitFont;
 use gpui::{FontFallbacks, FontFeatures};
 use objc2_core_text::{kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue};
+
+use crate::text_system::trait_number;
 
 pub fn apply_features_and_fallbacks(
     font: &mut FontKitFont,
@@ -112,7 +114,7 @@ fn generate_fallback_array(fallbacks: &FontFallbacks, font: &mut FontKitFont) ->
             let name = CFString::from(user_fallback.as_str());
 
             let traits_keys = [kCTFontWeightTrait, kCTFontSlantTrait];
-            let weight_value = CFNumber::from(all_traits.normalized_weight());
+            let weight_value = CFNumber::from(trait_number(&all_traits, kCTFontWeightTrait));
             let slant_value = CFNumber::from(if (symbolic_traits & kCTFontItalicTrait) != 0 {
                 1.0
             } else {

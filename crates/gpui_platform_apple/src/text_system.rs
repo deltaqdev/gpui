@@ -4,7 +4,7 @@ use core_foundation::{
     attributed_string::CFMutableAttributedString,
     base::{CFRange, CFType, TCFType},
     number::CFNumber,
-    string::CFString,
+    string::{CFString, CFStringRef},
 };
 use core_graphics::{
     base::{CGFloat, CGGlyph, kCGImageAlphaPremultipliedLast},
@@ -16,8 +16,8 @@ use core_text::{
     font::CTFont,
     font_collection::CTFontCollectionRef,
     font_descriptor::{
-        CTFontDescriptor, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
-        kCTFontWidthTrait,
+        CTFontDescriptor, CTFontTraits, kCTFontSlantTrait, kCTFontSymbolicTrait,
+        kCTFontWeightTrait, kCTFontWidthTrait,
     },
     line::CTLine,
     string_attributes::{kCTFontAttributeName, kCTParagraphStyleAttributeName},
@@ -177,7 +177,7 @@ impl PlatformTextSystem for AppleTextSystem {
 
             let candidate_properties = candidates
                 .iter()
-                .map(|font_id| lock.fonts[font_id.0].properties())
+                .map(|font_id| font_properties(&lock.fonts[font_id.0]))
                 .collect::<SmallVec<[_; 4]>>();
 
             let ix = font_kit::matching::find_best_match(
@@ -276,6 +276,63 @@ fn font_smoothing_allowed_by_user() -> bool {
     })
 }
 
+/// iOS stores a trait that is zero, such as a regular weight, as the boolean `false`.
+fn is_readable_trait(value: &CFType) -> bool {
+    value.instance_of::<CFNumber>()
+        || cfg!(target_os = "ios") && value.instance_of::<core_foundation::boolean::CFBoolean>()
+}
+
+/// The value of a font trait, or zero if it isn't stored as a number (see `is_readable_trait`).
+pub(crate) fn trait_number(traits: &CTFontTraits, key: CFStringRef) -> f64 {
+    traits
+        .find(key)
+        .and_then(|value| value.downcast::<CFNumber>()?.to_f64())
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "macos")]
+fn font_properties(font: &FontKitFont) -> font_kit::properties::Properties {
+    font.properties()
+}
+
+/// `Font::properties` unwraps the traits as numbers, which panics on iOS (see
+/// `is_readable_trait`). It also reads the system font's medium as a weight of 530, for which
+/// a request for 500 picks the regular one, so the weights here are those of `UIFontWeight`.
+#[cfg(target_os = "ios")]
+fn font_properties(font: &FontKitFont) -> font_kit::properties::Properties {
+    use core_text::font_descriptor::SymbolicTraitAccessors as _;
+    use font_kit::properties::{Properties, Stretch};
+
+    const WEIGHTS: [f64; 9] = [-0.8, -0.6, -0.4, 0.0, 0.23, 0.3, 0.4, 0.56, 0.62];
+
+    let traits = font.native_font().all_traits();
+    // SAFETY: Core Text's trait keys are constants that live as long as the process.
+    let (width, weight, slant) = unsafe {
+        (
+            trait_number(&traits, kCTFontWidthTrait),
+            trait_number(&traits, kCTFontWeightTrait),
+            trait_number(&traits, kCTFontSlantTrait),
+        )
+    };
+    let step = (0..WEIGHTS.len())
+        .min_by(|a, b| {
+            let distance = |step: usize| (WEIGHTS[step] - weight).abs();
+            distance(*a).total_cmp(&distance(*b))
+        })
+        .unwrap_or_default();
+    Properties {
+        style: if font.native_font().symbolic_traits().is_italic() {
+            FontkitStyle::Italic
+        } else if slant > 0.0 {
+            FontkitStyle::Oblique
+        } else {
+            FontkitStyle::Normal
+        },
+        weight: FontkitWeight((step + 1) as f32 * 100.0),
+        stretch: Stretch(1.0 + width as f32 / 2.0),
+    }
+}
+
 impl AppleTextSystemState {
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         let fonts = fonts
@@ -347,22 +404,10 @@ impl AppleTextSystemState {
             // and to try and identify the incalcitrant font.
             let traits = font.native_font().all_traits();
             if unsafe {
-                !(traits
-                    .get(kCTFontSymbolicTrait)
-                    .downcast::<CFNumber>()
-                    .is_some()
-                    && traits
-                        .get(kCTFontWidthTrait)
-                        .downcast::<CFNumber>()
-                        .is_some()
-                    && traits
-                        .get(kCTFontWeightTrait)
-                        .downcast::<CFNumber>()
-                        .is_some()
-                    && traits
-                        .get(kCTFontSlantTrait)
-                        .downcast::<CFNumber>()
-                        .is_some())
+                !(is_readable_trait(&traits.get(kCTFontSymbolicTrait))
+                    && is_readable_trait(&traits.get(kCTFontWidthTrait))
+                    && is_readable_trait(&traits.get(kCTFontWeightTrait))
+                    && is_readable_trait(&traits.get(kCTFontSlantTrait)))
             } {
                 log::error!(
                     "Failed to read traits for font {:?} (PostScript name {:?})",
@@ -872,7 +917,8 @@ mod tests {
     use crate::AppleTextSystem;
     use core_foundation::base::TCFType;
     use gpui::{
-        FontFallbacks, FontFeatures, FontId, FontRun, GlyphId, PlatformTextSystem, font, px,
+        FontFallbacks, FontFeatures, FontId, FontRun, FontWeight, GlyphId, PlatformTextSystem,
+        font, px,
     };
     use std::sync::Arc;
 
@@ -1155,6 +1201,8 @@ mod tests {
         let system = fonts.font_id(&font(".SystemUIFont")).unwrap();
         let mut split = glyphs("f", &[(times, 1)]);
         split.extend(glyphs("i", &[(times, 1)]));
+        // The Times of iOS has no such ligature.
+        #[cfg(target_os = "macos")]
         assert_ne!(glyphs("fi", &[(times, 2)]), split, "fi as one run");
         assert_eq!(
             glyphs("fi", &[(times, 1), (helvetica, 0), (system, 0), (times, 1)]),
@@ -1329,5 +1377,33 @@ mod tests {
         let layout = fonts.layout_line(text, px(16.), font_runs);
         assert_eq!(layout.len, 0);
         assert!(layout.runs.is_empty());
+    }
+
+    #[test]
+    fn test_families_with_zero_traits_load_in_the_requested_weight() {
+        let fonts = AppleTextSystem::new();
+        let name = |family: &'static str, weight| {
+            let font_id = fonts
+                .font_id(&gpui::Font {
+                    weight,
+                    ..font(family)
+                })
+                .unwrap();
+            fonts.0.read().fonts[font_id.0].postscript_name().unwrap()
+        };
+        assert_eq!(name("Helvetica", FontWeight::NORMAL), "Helvetica");
+        assert_eq!(name("Helvetica", FontWeight::BOLD), "Helvetica-Bold");
+        assert_eq!(name("Arial", FontWeight::NORMAL), "ArialMT");
+
+        #[cfg(target_os = "ios")]
+        for (weight, suffix) in [
+            (FontWeight::LIGHT, "Light"),
+            (FontWeight::NORMAL, "Regular"),
+            (FontWeight::MEDIUM, "Medium"),
+            (FontWeight::SEMIBOLD, "Semibold"),
+            (FontWeight::BOLD, "Bold"),
+        ] {
+            assert_eq!(name(".SystemUIFont", weight), format!(".SFUI-{suffix}"));
+        }
     }
 }
