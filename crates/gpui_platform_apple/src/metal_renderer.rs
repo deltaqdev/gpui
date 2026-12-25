@@ -1222,8 +1222,15 @@ impl MetalRenderer {
                 DevicePixels::from(CVPixelBufferGetHeight(image_buffer) as i32),
             );
 
+            let pixel_format = CVPixelBufferGetPixelFormatType(image_buffer);
+            anyhow::ensure!(
+                pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                    || pixel_format == kCVPixelFormatType_32BGRA,
+                "unsupported surface pixel format: {pixel_format:#x}"
+            );
+
             let plane_texture = |plane, format| -> Result<CFRetained<CVMetalTexture>> {
-                // A buffer that isn't planar has no plane sizes.
+                // CoreVideo documents plane sizes as 0 for non-planar buffers, such as BGRA.
                 let (width, height) = if CVPixelBufferIsPlanar(image_buffer) {
                     (
                         CVPixelBufferGetWidthOfPlane(image_buffer, plane),
@@ -1261,7 +1268,6 @@ impl MetalRenderer {
                 Ok(unsafe { CFRetained::from_raw(texture) })
             };
 
-            let pixel_format = CVPixelBufferGetPixelFormatType(image_buffer);
             if pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
                 let y_texture = plane_texture(0, MTLPixelFormat::R8Unorm)?;
                 let cb_cr_texture = plane_texture(1, MTLPixelFormat::RG8Unorm)?;
@@ -1283,7 +1289,7 @@ impl MetalRenderer {
                     );
                 }
                 surface_textures.extend([y_texture, cb_cr_texture]);
-            } else if pixel_format == kCVPixelFormatType_32BGRA {
+            } else {
                 let bgra_texture = plane_texture(0, MTLPixelFormat::BGRA8Unorm)?;
                 let bgra_metal_texture = CVMetalTextureGetTexture(&bgra_texture)
                     .context("retrieving BGRA Metal texture")?;
@@ -1297,8 +1303,6 @@ impl MetalRenderer {
                     );
                 }
                 surface_textures.push(bgra_texture);
-            } else {
-                anyhow::bail!("unsupported surface pixel format: {pixel_format:#x}");
             }
 
             // SAFETY: The size is copied from a live value that matches the vertex shader's slot.
