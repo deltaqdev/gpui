@@ -1510,6 +1510,16 @@ impl WindowGlyphCache {
     }
 }
 
+/// Identifies a scroll container across frames, by the address of its scroll state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScrollerKey(usize);
+
+impl ScrollerKey {
+    pub(crate) fn new<T>(state: &Rc<T>) -> Self {
+        Self(Rc::as_ptr(state).addr())
+    }
+}
+
 /// How far a fling runs on, in pixels, when nothing reacts to it. Longer than the lines that a
 /// listener can scroll by.
 const MAX_IDLE_MOMENTUM_DISTANCE: f64 = 60.;
@@ -1612,6 +1622,9 @@ pub struct Window {
     /// Whether the momentum step being dispatched moved a scroll container, or
     /// `None` while no container took it.
     momentum_step_moved: Option<bool>,
+    /// The containers that the last step of a pan or fling moved, and their hitboxes in the
+    /// rendered frame.
+    touch_scrollers: SmallVec<[(ScrollerKey, HitboxId); 1]>,
     /// How far momentum ran since anything last reacted to it.
     idle_momentum_distance: f64,
     touch_prediction_enabled: bool,
@@ -2819,6 +2832,7 @@ impl Window {
                     .map_or_else(GestureTuning::default, |gestures| gestures.tuning()),
             ),
             momentum_step_moved: None,
+            touch_scrollers: SmallVec::new(),
             idle_momentum_distance: 0.,
             touch_prediction_enabled: true,
             long_press_timer: None,
@@ -6892,6 +6906,18 @@ impl Window {
         if !self.touch_prediction_enabled {
             event.predicted_position = None;
         }
+        if event.phase == crate::TouchPhase::Started
+            && self.touch_gestures.has_momentum()
+            && !self.touch_scrollers.is_empty()
+        {
+            // Only a touch on what the fling scrolls catches it. One beside it, or on something
+            // that floats over it, is a touch like any other.
+            let hit_test = self.rendered_frame.hit_test(event.position);
+            let mut scrollers = self.touch_scrollers.iter();
+            if !scrollers.any(|(_, hitbox)| hit_test.ids.contains(hitbox)) {
+                self.touch_gestures.miss_fling();
+            }
+        }
         let recognized_gestures = self.touch_gestures.handle_event(&event);
         if event.phase == crate::TouchPhase::Started
             && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
@@ -6945,6 +6971,10 @@ impl Window {
         match gesture {
             RecognizedTouchGesture::Scroll(scroll_wheel) => {
                 self.mouse_position = scroll_wheel.position;
+                self.momentum_step_moved = None;
+                if scroll_wheel.touch_phase == crate::TouchPhase::Started {
+                    self.touch_scrollers.clear();
+                }
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&scroll_wheel, cx);
             }
@@ -7082,7 +7112,6 @@ impl Window {
             RecognizedTouchGesture::Scroll(scroll) => scroll.delta.pixel_delta(px(0.)).magnitude(),
             _ => 0.,
         };
-        self.momentum_step_moved = None;
         let updates = self.invalidator.update_count();
         self.dispatch_recognized_touch_gesture(step, cx);
         let container_moved = self.momentum_step_moved.take();
@@ -7102,11 +7131,32 @@ impl Window {
 
     /// Scroll containers report how far they moved for a scroll event that asked
     /// for `delta`. Listeners that scroll by themselves don't have to.
-    pub(crate) fn record_scroll(&mut self, delta: Pixels, moved: Pixels) {
+    pub(crate) fn record_scroll(
+        &mut self,
+        scroller: ScrollerKey,
+        hitbox: HitboxId,
+        delta: Pixels,
+        moved: Pixels,
+    ) {
         // Shorter steps say nothing: rounding alone can swallow them.
         if delta.abs() >= px(0.1) {
             let moved = moved.abs() >= px(0.05);
+            if moved {
+                if self.momentum_step_moved != Some(true) {
+                    self.touch_scrollers.clear();
+                }
+                self.touch_scrollers.push((scroller, hitbox));
+            }
             *self.momentum_step_moved.get_or_insert(false) |= moved;
+        }
+    }
+
+    /// Called when a scroll container is painted, as its hitbox is another one in each frame.
+    pub(crate) fn update_scroller_hitbox(&mut self, scroller: ScrollerKey, hitbox: HitboxId) {
+        for (key, id) in &mut self.touch_scrollers {
+            if *key == scroller {
+                *id = hitbox;
+            }
         }
     }
 
@@ -11480,6 +11530,168 @@ mod tests {
             }
             let clicks = window.read_with(cx, |page, _| page.clicks).unwrap();
             assert_eq!(clicks, 1, "{case}");
+        }
+    }
+
+    #[gpui::test]
+    fn only_a_touch_on_what_a_fling_scrolls_catches_it(cx: &mut TestAppContext) {
+        /// A list of 200 px, another one beside it, and a card that floats over the first.
+        struct Page {
+            list: Option<ListState>,
+            beside: crate::ScrollHandle,
+            handle: crate::ScrollHandle,
+            clicks: Rc<RefCell<Vec<&'static str>>>,
+            pressed: Rc<Cell<bool>>,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                let row = move |name: &'static str, index: usize| {
+                    let clicks = clicks.clone();
+                    div()
+                        .id(index)
+                        .h(px(100.))
+                        .w_full()
+                        .flex_none()
+                        .on_click(move |_, _, _| clicks.borrow_mut().push(name))
+                };
+                let rows = row.clone();
+                let scrolled = match &self.list {
+                    Some(state) => list(state.clone(), move |index, _, _| {
+                        rows("row", index).into_any_element()
+                    })
+                    .size_full()
+                    .into_any_element(),
+                    None => div()
+                        .id("list")
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.handle)
+                        .children((0..100).map(|index| rows("row", index)))
+                        .into_any_element(),
+                };
+                let clicks = self.clicks.clone();
+                let pressed = self.pressed.clone();
+                div()
+                    .id("page")
+                    .size_full()
+                    .flex()
+                    .child(div().w(px(200.)).h_full().child(scrolled))
+                    .child(
+                        div()
+                            .id("beside")
+                            .w(px(200.))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.beside)
+                            .children((0..100).map(|index| row("beside", index))),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(200.))
+                            .size(px(100.))
+                            .occlude()
+                            .child(
+                                div()
+                                    .id("allow")
+                                    .size_full()
+                                    .text_color(crate::black())
+                                    .active(|style| style.text_color(crate::red()))
+                                    .on_click(move |_, _, _| clicks.borrow_mut().push("allow"))
+                                    .child(canvas(
+                                        |_, _, _| {},
+                                        move |_, _, window, _| {
+                                            pressed.set(window.text_style().color == crate::red())
+                                        },
+                                    )),
+                            ),
+                    )
+            }
+        }
+
+        for with_list in [false, true] {
+            let clicks = Rc::new(RefCell::new(Vec::new()));
+            let pressed = Rc::new(Cell::new(false));
+            let beside = crate::ScrollHandle::new();
+            let state = ListState::new(100, ListAlignment::Top, px(1000.));
+            let window = cx.open_window(size(px(400.), px(300.)), |_, _| Page {
+                list: with_list.then_some(state),
+                beside: beside.clone(),
+                handle: crate::ScrollHandle::new(),
+                clicks: clicks.clone(),
+                pressed: pressed.clone(),
+            });
+            let touch = |cx: &mut TestAppContext, phase, x: f32, y: f32, timestamp| {
+                cx.update_window(window.into(), |_, window, cx| {
+                    let event = TouchEvent {
+                        id: TouchId(1),
+                        phase,
+                        position: point(px(x), px(y)),
+                        predicted_position: None,
+                        force: None,
+                        timestamp,
+                    };
+                    window.dispatch_event(event.to_platform_input(), cx);
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+            };
+            // 2,000 px per second, and a few frames of the fling.
+            let flick = |cx: &mut TestAppContext| {
+                let released = Instant::now();
+                let at = |n: u64| Some(released - Duration::from_millis(50 - 10 * n));
+                touch(cx, TouchPhase::Started, 100., 180., at(0));
+                for n in 1..=5 {
+                    touch(cx, TouchPhase::Moved, 100., 180. - 20. * n as f32, at(n));
+                }
+                touch(cx, TouchPhase::Ended, 100., 80., at(5));
+                for frame in 1..=3 {
+                    cx.update_window(window.into(), |_, window, cx| {
+                        window
+                            .tick_touch_momentum(released + Duration::from_millis(16 * frame), cx);
+                        window.draw(cx).clear(cx);
+                        assert!(window.touch_gestures.has_momentum());
+                    })
+                    .unwrap();
+                }
+            };
+            touch(cx, TouchPhase::Started, 50., 150., None);
+            touch(cx, TouchPhase::Cancelled, 50., 150., None);
+
+            // The card is not part of what is scrolled.
+            flick(cx);
+            touch(cx, TouchPhase::Started, 50., 250., None);
+            cx.executor()
+                .advance_clock(crate::window::TOUCH_PRESS_DELAY);
+            cx.run_until_parked();
+            touch(cx, TouchPhase::Moved, 50., 250., None);
+            assert!(pressed.get(), "list: {with_list}");
+            touch(cx, TouchPhase::Ended, 50., 250., None);
+            assert_eq!(clicks.take(), ["allow"], "list: {with_list}");
+
+            // A row is.
+            flick(cx);
+            touch(cx, TouchPhase::Started, 50., 150., None);
+            touch(cx, TouchPhase::Ended, 50., 150., None);
+            assert!(clicks.take().is_empty(), "list: {with_list}");
+
+            // The list beside it taps and pans.
+            flick(cx);
+            touch(cx, TouchPhase::Started, 300., 150., None);
+            touch(cx, TouchPhase::Ended, 300., 150., None);
+            assert_eq!(clicks.take(), ["beside"], "list: {with_list}");
+            flick(cx);
+            let offset = beside.offset().y;
+            touch(cx, TouchPhase::Started, 300., 150., None);
+            touch(cx, TouchPhase::Moved, 300., 100., None);
+            assert_eq!(beside.offset().y, offset - px(42.), "list: {with_list}");
+            touch(cx, TouchPhase::Cancelled, 300., 100., None);
         }
     }
 

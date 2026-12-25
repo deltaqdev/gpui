@@ -7,11 +7,12 @@
 //!
 //! If all of your elements are the same height, see [`crate::UniformList`] for a simpler API
 
+use crate::window::ScrollerKey;
 use crate::{
     Along as _, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, DispatchPhase, Edges,
-    Element, EntityId, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    Overflow, Pixels, Point, ScrollEvent, Size, Style, StyleRefinement, Styled, Window, point, px,
-    size,
+    Element, EntityId, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
+    InspectorElementId, Overflow, Pixels, Point, ScrollEvent, Size, Style, StyleRefinement, Styled,
+    Window, point, px, size,
 };
 use refineable::Refineable as _;
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
@@ -859,6 +860,8 @@ impl StateInner {
     fn scroll(
         &mut self,
         scroll_top: &mut ListOffset,
+        scroller: ScrollerKey,
+        hitbox: HitboxId,
         height: Pixels,
         delta: Pixels,
         current_view: EntityId,
@@ -877,7 +880,7 @@ impl StateInner {
         let old_scroll_top = self.scroll_top(scroll_top).clamp(px(0.), scroll_max);
         let new_scroll_top = (old_scroll_top - delta).clamp(px(0.), scroll_max);
         if scroll_max > px(0.) {
-            window.record_scroll(delta, new_scroll_top - old_scroll_top);
+            window.record_scroll(scroller, hitbox, delta, new_scroll_top - old_scroll_top);
         }
         *scroll_top = self.list_offset_at_y(new_scroll_top);
 
@@ -1612,10 +1615,14 @@ impl Element for List {
         let height = bounds.size.height;
         let mut scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
+        let scroller = ScrollerKey::new(&list_state.0);
+        window.update_scroller_hitbox(scroller, hitbox_id);
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
                 list_state.0.borrow_mut().scroll(
                     &mut scroll_top,
+                    scroller,
+                    hitbox_id,
                     height,
                     event.delta.pixel_delta(px(20.)).y,
                     current_view,

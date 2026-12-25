@@ -542,6 +542,8 @@ pub(crate) struct TouchGestureRecognizer {
     state: TouchGestureState,
     momentum: Option<Momentum>,
     last_tap: Option<CompletedTap>,
+    /// Whether the next touch lands beside what the fling scrolls.
+    misses_fling: bool,
 }
 
 /// A semantic event recognized from raw touches, ready to dispatch through
@@ -634,7 +636,13 @@ impl TouchGestureRecognizer {
             state: TouchGestureState::Idle,
             momentum: None,
             last_tap: None,
+            misses_fling: false,
         }
+    }
+
+    /// Makes the touch that starts next end the fling without catching it, so that it can tap.
+    pub(crate) fn miss_fling(&mut self) {
+        self.misses_fling = true;
     }
 
     pub(crate) fn handle_event(
@@ -658,7 +666,8 @@ impl TouchGestureRecognizer {
         match event.phase {
             TouchPhase::Started => {
                 let ended_fling = self.end_momentum();
-                let caught_fling = ended_fling.is_some();
+                let missed_fling = mem::take(&mut self.misses_fling);
+                let caught_fling = ended_fling.is_some() && !missed_fling;
                 recognized.extend(ended_fling);
                 if matches!(self.state, TouchGestureState::Idle) {
                     let mut velocity_tracker = VelocityTracker::default();

@@ -3560,6 +3560,8 @@ impl Interactivity {
             let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
             let line_height = window.line_height();
             let scroll_max = self.scroll_max.get();
+            let scroller = crate::window::ScrollerKey::new(&scroll_offset);
+            window.update_scroller_hitbox(scroller, hitbox.id);
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
@@ -3614,6 +3616,8 @@ impl Interactivity {
                     let moved = clamp(*scroll_offset) - clamp(old_scroll_offset);
                     if scroll_max != Point::default() {
                         window.record_scroll(
+                            scroller,
+                            hitbox.id,
                             delta_x.abs().max(delta_y.abs()),
                             moved.x.abs().max(moved.y.abs()),
                         );

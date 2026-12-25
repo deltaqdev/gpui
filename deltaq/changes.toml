@@ -233,3 +233,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui_platform_ios/src/active_touches.rs", "crates/gpui_platform_ios/src/ios/hosted.rs", "crates/gpui_platform_ios/src/ios/window.rs"]
 status = "tracking"
+
+[[change]]
+name = "touch-beside-a-fling"
+kind = "own"
+summary = "gpui: While content is flung, a touch beside it, or on something that floats over it, taps, presses and pans as usual. Before, it only stopped the fling."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/elements/list.rs", "crates/gpui/src/gestures.rs", "crates/gpui/src/window.rs"]
+status = "tracking"
