@@ -145,3 +145,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui_platform_apple/src/open_type.rs", "crates/gpui_platform_apple/src/text_system.rs"]
 status = "tracking"
+
+[[change]]
+name = "right-to-left-wrapping"
+kind = "own"
+summary = "gpui: Right-to-left text that wraps keeps its reading order: the first words are on the first line. Before, the last ones were."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/text_system/line_layout.rs", "crates/gpui_platform_apple/src/text_system.rs"]
+status = "tracking"

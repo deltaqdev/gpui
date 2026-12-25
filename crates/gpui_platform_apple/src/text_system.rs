@@ -1406,4 +1406,45 @@ mod tests {
             assert_eq!(name(".SystemUIFont", weight), format!(".SFUI-{suffix}"));
         }
     }
+
+    #[test]
+    fn test_right_to_left_text_wraps_in_reading_order() {
+        let text_system = gpui::WindowTextSystem::new(Arc::new(gpui::TextSystem::new(Arc::new(
+            AppleTextSystem::new(),
+        ))));
+        let title = "إصلاح موضع التمرير عند العودة إلى القائمة بعد فتح المحادثة";
+        for title in [title.to_string(), format!("{title} (v2.1 beta) {title}")] {
+            let run = gpui::TextRun {
+                len: title.len(),
+                font: font(".SystemUIFont"),
+                ..Default::default()
+            };
+            let wrap_width = px(260.);
+            let lines = text_system
+                .shape_text(title.into(), px(17.), &[run], Some(wrap_width), None)
+                .unwrap();
+            let wrapped = &lines[0];
+            let mut rows = vec![Vec::new()];
+            for (run_ix, run) in wrapped.unwrapped_layout.runs.iter().enumerate() {
+                for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                    if wrapped
+                        .wrap_boundaries
+                        .contains(&gpui::WrapBoundary { run_ix, glyph_ix })
+                    {
+                        rows.push(Vec::new());
+                    }
+                    rows.last_mut().unwrap().push(glyph);
+                }
+            }
+            assert!(rows.len() > 1);
+            for (row, next) in rows.iter().zip(&rows[1..]) {
+                let last = row.iter().map(|glyph| glyph.index).max();
+                let first = next.iter().map(|glyph| glyph.index).min();
+                assert!(last < first, "a row holds text of a later one");
+                assert!(next[0].position.x - row[0].position.x <= wrap_width);
+            }
+            // The title starts at the right end of the first row.
+            assert_eq!(rows[0].last().unwrap().index, 0);
+        }
+    }
 }
