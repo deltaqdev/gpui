@@ -140,6 +140,7 @@ impl PlatformHostedSurface for IosHostedSurface {
                 }
                 HostedSurfaceState::Frozen => {
                     window.notify_visibility_change(WindowVisibility::Hidden);
+                    window.cancel_touches_when_covered();
                 }
             }
         });

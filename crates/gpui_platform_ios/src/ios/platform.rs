@@ -54,7 +54,7 @@ pub(crate) struct IosPlatformState {
     embedded: bool,
     /// Instance buffers shared by every window.
     pub(super) renderer_context: metal_renderer::Context,
-    foreground_executor: ForegroundExecutor,
+    pub(super) foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
     thermal_observer: RefCell<Option<ProcessInfoObserver>>,
     power_mode_observer: RefCell<Option<ProcessInfoObserver>>,

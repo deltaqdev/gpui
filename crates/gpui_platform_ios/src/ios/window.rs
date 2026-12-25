@@ -13,6 +13,7 @@ use super::events::*;
 use super::hosted::{self, HostedView, IosHostedSurface};
 use super::text_input::TextInputView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
+use crate::active_touches::ActiveTouches;
 use gpui::{
     AnyWindowHandle, BackGestureEvent, BackGesturePhase, Bounds, Capslock, Corners, DevicePixels,
     DispatchEventResult, DisplayId, Edges, GpuSpecs, Modifiers, Pixels, PlatformAtlas,
@@ -174,6 +175,9 @@ define_class!(
             }
             // Moving to another screen can change the scale without changing the size.
             self.setNeedsLayout();
+            if self.window().is_none() {
+                self.ivars().with_window(IosWindowState::cancel_touches_when_covered);
+            }
         }
 
         #[unsafe(method(safeAreaInsetsDidChange))]
@@ -333,6 +337,7 @@ pub(crate) struct IosWindowState {
     appearance_changed_callback: CallbackSlot<Box<dyn FnMut()>>,
     insets_changed_callback: CallbackSlot<Box<dyn FnMut(WindowInsets)>>,
     keyboard_dismiss_touch: Cell<Option<KeyboardDismissTouch>>,
+    active_touches: RefCell<ActiveTouches<TouchId, Point<Pixels>>>,
     /// Where the back gesture an element claimed started, while it runs.
     back_gesture_start: Cell<Option<Point<Pixels>>>,
     keyboard_height: Cell<f32>,
@@ -547,6 +552,7 @@ impl IosWindow {
             appearance_changed_callback: CallbackSlot::default(),
             insets_changed_callback: CallbackSlot::default(),
             keyboard_dismiss_touch: Cell::new(None),
+            active_touches: RefCell::default(),
             back_gesture_start: Cell::new(None),
             keyboard_height: Cell::new(0.),
             mouse_position: Cell::new(Point::default()),
@@ -826,28 +832,87 @@ impl IosWindowState {
     }
 
     /// Delivers a UIKit touch through GPUI's platform-neutral touch API.
-    pub fn handle_touch(&self, touch: &UITouch, _event: Option<&UIEvent>) {
+    pub fn handle_touch(&self, touch: &UITouch, event: Option<&UIEvent>) {
         // Only the newest sample is delivered; UIKit's coalesced samples are
         // not replayed.
-        let id = touch_id(touch);
-        self.handle_touch_sample(touch, id);
-    }
-
-    fn handle_touch_sample(&self, touch: &UITouch, id: TouchId) {
         let position = touch_location_in_view(touch, &self.view);
-        self.mouse_position.set(position);
-
-        let event = TouchEvent {
-            id,
+        let touch_event = TouchEvent {
+            id: touch_id(touch),
             phase: touch_phase(touch),
             position,
             predicted_position: None,
             force: touch_force(touch),
             timestamp: touch_sampled_at(touch),
         };
+        if touch_event.phase == TouchPhase::Started {
+            let all_touches = event.and_then(|event| event.allTouches());
+            let is_live = |id| {
+                all_touches
+                    .as_ref()
+                    .is_none_or(|touches| touches.iter().any(|touch| touch_id(&touch) == id))
+            };
+            let lost = self
+                .active_touches
+                .borrow_mut()
+                .take_lost(touch_event.id, is_live);
+            self.cancel_touches(lost);
+        }
+        self.deliver_touch(touch_event);
+    }
+
+    /// Cancels the touches that are still down when another screen covers the view. UIKit need
+    /// not end them, see [`ActiveTouches`].
+    pub(super) fn cancel_touches_when_covered(&self) {
+        if self.active_touches.borrow().is_empty() {
+            return;
+        }
+        let Some(platform) = self.platform.upgrade() else {
+            return;
+        };
+        let view = self.view.clone();
+        // The view can be moved, and its window closed, while GPUI is updating.
+        platform
+            .foreground_executor
+            .spawn(async move {
+                view.ivars().with_window(|window| {
+                    let is_live = window.hosted().is_none_or(HostedView::is_live);
+                    if window.view.window().is_none() || !is_live {
+                        let touches = window.active_touches.borrow_mut().take_all();
+                        window.cancel_touches(touches);
+                    }
+                });
+            })
+            .detach();
+    }
+
+    fn cancel_touches(&self, touches: Vec<(TouchId, Point<Pixels>)>) {
+        for (id, position) in touches {
+            self.deliver_touch(TouchEvent {
+                id,
+                phase: TouchPhase::Cancelled,
+                position,
+                predicted_position: None,
+                force: None,
+                timestamp: None,
+            });
+        }
+    }
+
+    fn deliver_touch(&self, event: TouchEvent) {
+        let (id, phase, position) = (event.id, event.phase, event.position);
+        self.mouse_position.set(position);
         self.handle_keyboard_dismiss_touch(&event);
-        self.input_callback
-            .with(|callback| callback(PlatformInput::Touch(event)));
+        let delivered = self
+            .input_callback
+            .with(|callback| callback(PlatformInput::Touch(event)))
+            .is_some();
+        // An end that GPUI did not get is made up for when the next touch starts.
+        let mut active_touches = self.active_touches.borrow_mut();
+        if delivered && matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            active_touches.remove(id);
+        } else {
+            active_touches.insert(id, position);
+        }
     }
 
     /// Delivers one step of a trackpad or mouse-wheel scroll gesture.

@@ -222,3 +222,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/gestures.rs", "crates/gpui/src/window.rs"]
 status = "tracking"
+
+[[change]]
+name = "ios-lost-touches"
+kind = "own"
+summary = "gpui_platform_ios: A screen keeps taking touches after a finger was down on it while a navigation controller pushed or popped. UIKit never ended that touch, and GPUI waited for it."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui_platform_ios/src/active_touches.rs", "crates/gpui_platform_ios/src/ios/hosted.rs", "crates/gpui_platform_ios/src/ios/window.rs"]
+status = "tracking"

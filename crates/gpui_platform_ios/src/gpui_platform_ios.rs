@@ -8,9 +8,10 @@
 #[cfg(target_os = "ios")]
 pub mod ios;
 
-// The accessibility tree lift has no UIKit code, so it also builds for the host
-// tests (`cargo test -p gpui_platform_ios`).
+// These have no UIKit code, so they also build for the host tests
+// (`cargo test -p gpui_platform_ios`).
 mod a11y_lift;
+mod active_touches;
 
 #[cfg(target_os = "ios")]
 pub use ios::{IosPlatform, current_platform};
