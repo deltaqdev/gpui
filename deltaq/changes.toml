@@ -178,3 +178,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui/src/text_system/line_wrapper.rs"]
 status = "tracking"
+
+[[change]]
+name = "accessibility-visible-bounds"
+kind = "upstream-pr"
+summary = "gpui: Accessibility nodes report the part of their bounds that shows, so content scrolled under a header no longer covers it."
+fork_pr = 0
+upstream_pr = 1001
+head_sha = "894aaeaced3188695963758d7565c246283874e6"
+ported_from = []
+files = ["crates/gpui/src/element.rs", "crates/gpui/src/window.rs", "crates/gpui/src/window/a11y.rs", "crates/gpui/src/window/a11y/debug.rs"]
+status = "tracking"
