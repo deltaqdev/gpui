@@ -1620,8 +1620,8 @@ pub struct Window {
     pub(crate) window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
     touch_gestures: TouchGestureRecognizer,
-    /// Whether the momentum step being dispatched moved a scroll container, or
-    /// `None` while no container took it.
+    /// Whether the touch scroll step being dispatched moved a scroll container. `None` while no
+    /// container took it, and also if it was too short to tell, see `record_scroll`.
     momentum_step_moved: Option<bool>,
     /// The containers that the last step of a pan or fling moved, and their hitboxes in the
     /// rendered frame.

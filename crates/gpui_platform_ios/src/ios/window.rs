@@ -313,7 +313,8 @@ pub(crate) struct IosWindowState {
     input_handler: CallbackSlot<PlatformInputHandler>,
     request_frame_callback: CallbackSlot<Box<dyn FnMut(RequestFrameOptions)>>,
     force_next_frame: Cell<bool>,
-    /// Whether GPUI read the size since the last resize was delivered.
+    /// Whether GPUI read the size since the last resize was delivered. `Window::bounds_changed`
+    /// always does. So if nothing has, GPUI was being updated and the resize is lost.
     size_read: Cell<bool>,
     /// Whether a resize has to be delivered again. UIKit can lay the view out while GPUI is
     /// being updated, and GPUI cannot take the new size then.

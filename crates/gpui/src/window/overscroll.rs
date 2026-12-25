@@ -14,7 +14,8 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 /// `UIScrollView`. It follows less the further it is.
 const RESISTANCE: f32 = 0.55;
 
-/// The angular frequency of the critically damped spring that brings the content back.
+/// The angular frequency of the critically damped spring that brings the content back. Chosen,
+/// not measured on `UIScrollView`.
 const SPRING_FREQUENCY: f32 = 10.;
 
 /// A bounce this close to its end looks finished, so a touch taps instead of catching it.
@@ -179,6 +180,8 @@ impl Window {
             // A fling back into the content goes on, and takes the content along.
             if velocity * f32::from(overscroll.pulled) >= 0. {
                 self.touch_gestures.end_momentum();
+                // The slope of the curve in `pull`: how far the content moves here for each
+                // pixel of the finger.
                 let pull = f32::from(overscroll.pulled).abs() * RESISTANCE / overscroll.height();
                 overscroll.release(velocity * RESISTANCE / (pull + 1.).powi(2), now);
                 self.schedule_overscroll_tick();

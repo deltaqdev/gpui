@@ -256,6 +256,7 @@ ported_from = []
 files = ["crates/gpui/src/window.rs", "crates/gpui_platform_ios/examples/hosted.rs", "crates/gpui_platform_ios/src/ios/window.rs"]
 status = "tracking"
 
+# A diagnosis aid, to drop before this goes to `rexa`.
 [[change]]
 name = "long-present-warning"
 kind = "own"
@@ -286,5 +287,5 @@ fork_pr = 0
 upstream_pr = 0
 head_sha = ""
 ported_from = []
-files = ["crates/gpui/src/elements/div.rs"]
+files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/window.rs"]
 status = "tracking"

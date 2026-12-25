@@ -134,8 +134,8 @@ pub struct GestureTuning {
     /// Minimum release velocity, in pixels per second, required to start
     /// scroll momentum.
     pub min_fling_velocity: f32,
-    /// Whether touches can pull scrolled content past its ends, from where it
-    /// springs back. Mice, trackpads and content that fits never do.
+    /// Whether touches can pull vertically scrolled content past its ends, from
+    /// where it springs back. Mice, trackpads and content that fits never do.
     pub bounces: bool,
 }
 
