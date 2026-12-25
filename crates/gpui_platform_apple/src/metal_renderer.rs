@@ -61,6 +61,8 @@ pub fn new_renderer(
 pub struct InstanceBufferPool {
     buffer_size: usize,
     buffers: Vec<InstanceBuffer>,
+    /// The pipelines of the device with this registry ID, which the last renderer used.
+    pipeline_states: Option<(u64, PipelineStates)>,
 }
 
 impl Default for InstanceBufferPool {
@@ -68,6 +70,7 @@ impl Default for InstanceBufferPool {
         Self {
             buffer_size: 2 * 1024 * 1024,
             buffers: Vec::new(),
+            pipeline_states: None,
         }
     }
 }
@@ -84,6 +87,21 @@ impl InstanceBufferPool {
     pub(crate) fn reset(&mut self, buffer_size: usize) {
         self.buffer_size = buffer_size;
         self.buffers.clear();
+    }
+
+    fn pipeline_states(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+    ) -> Result<PipelineStates> {
+        let id = device.registryID();
+        if let Some((built_for, states)) = &self.pipeline_states
+            && *built_for == id
+        {
+            return Ok(states.clone());
+        }
+        let states = PipelineStates::new(device)?;
+        self.pipeline_states = Some((id, states.clone()));
+        Ok(states)
     }
 
     fn acquire(
@@ -115,6 +133,152 @@ impl InstanceBufferPool {
         if buffer.size == self.buffer_size {
             self.buffers.push(buffer)
         }
+    }
+}
+
+/// The pipelines every renderer on one device draws with. They don't depend on the window, and
+/// building them is a large part of the cost of opening one.
+#[derive(Clone)]
+struct PipelineStates {
+    path_tiles_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    opaque_quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    underlines_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    bgra_surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    native_views_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    depth_write_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
+    depth_test_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
+}
+
+impl PipelineStates {
+    fn new(device: &ProtocolObject<dyn MTLDevice>) -> Result<Self> {
+        #[cfg(feature = "runtime_shaders")]
+        let library = device
+            .newLibraryWithSource_options_error(
+                &NSString::from_str(SHADERS_SOURCE_FILE),
+                Some(&objc2_metal::MTLCompileOptions::new()),
+            )
+            .context("building Metal library")?;
+        #[cfg(not(feature = "runtime_shaders"))]
+        let library = device
+            .newLibraryWithData_error(&dispatch2::DispatchData::from_static_bytes(
+                SHADERS_METALLIB,
+            ))
+            .context("loading Metal library")?;
+
+        let path_tiles_pipeline_state = build_pipeline_state(
+            device,
+            &library,
+            "path_tiles",
+            "path_tile_vertex",
+            "path_tile_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            true,
+        )?;
+        let shadows_pipeline_state = build_pipeline_state(
+            device,
+            &library,
+            "shadows",
+            "shadow_vertex",
+            "shadow_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            true,
+        )?;
+        let quads_pipeline_state = build_pipeline_state(
+            device,
+            &library,
+            "quads",
+            "quad_vertex",
+            "quad_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            true,
+        )?;
+        let opaque_quads_pipeline_state = build_pipeline_state(
+            device,
+            &library,
+            "opaque_quads",
+            "opaque_quad_vertex",
+            "opaque_quad_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            false,
+        )?;
+        let underlines_pipeline_state = build_pipeline_state(
+            device,
+            &library,
+            "underlines",
+            "underline_vertex",
+            "underline_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            true,
+        )?;
+        let monochrome_sprites_pipeline_state = build_pipeline_state(
+            device,
+            &library,
+            "monochrome_sprites",
+            "monochrome_sprite_vertex",
+            "monochrome_sprite_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            true,
+        )?;
+        let polychrome_sprites_pipeline_state = build_pipeline_state(
+            device,
+            &library,
+            "polychrome_sprites",
+            "polychrome_sprite_vertex",
+            "polychrome_sprite_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            true,
+        )?;
+        let surfaces_pipeline_state = build_pipeline_state(
+            device,
+            &library,
+            "surfaces",
+            "surface_vertex",
+            "surface_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            true,
+        )?;
+        let bgra_surfaces_pipeline_state = build_pipeline_state(
+            device,
+            &library,
+            "bgra_surfaces",
+            "surface_vertex",
+            "bgra_surface_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            true,
+        )?;
+        // Blending is off so that the transparent output replaces what was drawn beneath it.
+        let native_views_pipeline_state = build_pipeline_state(
+            device,
+            &library,
+            "native_views",
+            "native_view_vertex",
+            "native_view_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            false,
+        )?;
+
+        let depth_write_state = build_depth_stencil_state(device, true)?;
+        let depth_test_state = build_depth_stencil_state(device, false)?;
+
+        Ok(Self {
+            path_tiles_pipeline_state,
+            shadows_pipeline_state,
+            quads_pipeline_state,
+            opaque_quads_pipeline_state,
+            underlines_pipeline_state,
+            monochrome_sprites_pipeline_state,
+            polychrome_sprites_pipeline_state,
+            surfaces_pipeline_state,
+            bgra_surfaces_pipeline_state,
+            native_views_pipeline_state,
+            depth_write_state,
+            depth_test_state,
+        })
     }
 }
 
@@ -259,20 +423,6 @@ impl MetalRenderer {
         opaque: bool,
         instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     ) -> Result<Self> {
-        #[cfg(feature = "runtime_shaders")]
-        let library = device
-            .newLibraryWithSource_options_error(
-                &NSString::from_str(SHADERS_SOURCE_FILE),
-                Some(&objc2_metal::MTLCompileOptions::new()),
-            )
-            .context("building Metal library")?;
-        #[cfg(not(feature = "runtime_shaders"))]
-        let library = device
-            .newLibraryWithData_error(&dispatch2::DispatchData::from_static_bytes(
-                SHADERS_METALLIB,
-            ))
-            .context("loading Metal library")?;
-
         // Shared memory can be used only if CPU and GPU share the same memory space.
         // https://developer.apple.com/documentation/metal/setting-resource-storage-modes
         // iOS does not support managed resources. Its simulator may report a
@@ -282,100 +432,20 @@ impl MetalRenderer {
         // https://developer.apple.com/documentation/metal/mtlgpufamily
         let is_apple_gpu = device.supportsFamily(MTLGPUFamily::Apple1);
 
-        let path_tiles_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "path_tiles",
-            "path_tile_vertex",
-            "path_tile_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            true,
-        )?;
-        let shadows_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "shadows",
-            "shadow_vertex",
-            "shadow_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            true,
-        )?;
-        let quads_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "quads",
-            "quad_vertex",
-            "quad_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            true,
-        )?;
-        let opaque_quads_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "opaque_quads",
-            "opaque_quad_vertex",
-            "opaque_quad_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            false,
-        )?;
-        let underlines_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "underlines",
-            "underline_vertex",
-            "underline_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            true,
-        )?;
-        let monochrome_sprites_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "monochrome_sprites",
-            "monochrome_sprite_vertex",
-            "monochrome_sprite_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            true,
-        )?;
-        let polychrome_sprites_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "polychrome_sprites",
-            "polychrome_sprite_vertex",
-            "polychrome_sprite_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            true,
-        )?;
-        let surfaces_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "surfaces",
-            "surface_vertex",
-            "surface_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            true,
-        )?;
-        let bgra_surfaces_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "bgra_surfaces",
-            "surface_vertex",
-            "bgra_surface_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            true,
-        )?;
-        // Blending is off so that the transparent output replaces what was drawn beneath it.
-        let native_views_pipeline_state = build_pipeline_state(
-            &device,
-            &library,
-            "native_views",
-            "native_view_vertex",
-            "native_view_fragment",
-            MTLPixelFormat::BGRA8Unorm,
-            false,
-        )?;
-
-        let depth_write_state = build_depth_stencil_state(&device, true)?;
-        let depth_test_state = build_depth_stencil_state(&device, false)?;
+        let PipelineStates {
+            path_tiles_pipeline_state,
+            shadows_pipeline_state,
+            quads_pipeline_state,
+            opaque_quads_pipeline_state,
+            underlines_pipeline_state,
+            monochrome_sprites_pipeline_state,
+            polychrome_sprites_pipeline_state,
+            surfaces_pipeline_state,
+            bgra_surfaces_pipeline_state,
+            native_views_pipeline_state,
+            depth_write_state,
+            depth_test_state,
+        } = instance_buffer_pool.lock().pipeline_states(&device)?;
 
         let command_queue = device.newCommandQueue().context("creating command queue")?;
         let supports_shared_storage = cfg!(target_os = "ios") || is_apple_gpu;
@@ -1828,6 +1898,17 @@ mod tests {
 
         assert_eq!(renderer.take_gpu_stats()?.frame_times.len(), 3);
         assert!(renderer.take_gpu_stats()?.frame_times.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn renderers_of_one_context_share_pipelines() -> Result<()> {
+        let context = Context::default();
+        let first = MetalRenderer::new_headless(context.clone())?;
+        let second = MetalRenderer::new_headless(context)?;
+        let other = MetalRenderer::new_headless(Context::default())?;
+        assert_eq!(first.quads_pipeline_state, second.quads_pipeline_state);
+        assert_ne!(first.quads_pipeline_state, other.quads_pipeline_state);
         Ok(())
     }
 
