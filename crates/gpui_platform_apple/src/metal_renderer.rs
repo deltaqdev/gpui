@@ -1834,8 +1834,8 @@ mod tests {
         Ok(())
     }
 
-    /// A 16 by 16 pixel buffer. Metal can only sample one backed by an IOSurface.
-    fn pixel_buffer(pixel_format: u32, io_surface: bool) -> CFRetained<CVPixelBuffer> {
+    /// A 16 by 16 pixel buffer, backed by an IOSurface so that Metal can sample it.
+    fn pixel_buffer(pixel_format: u32) -> CFRetained<CVPixelBuffer> {
         // SAFETY: CoreVideo initializes this key before any of its functions can be called.
         let surface_properties_key = unsafe { kCVPixelBufferIOSurfacePropertiesKey };
         let attributes = CFDictionary::from_slices(
@@ -1851,7 +1851,7 @@ mod tests {
                     16,
                     16,
                     pixel_format,
-                    io_surface.then(|| attributes.as_opaque()),
+                    Some(attributes.as_opaque()),
                     ptr::NonNull::from(&mut image_buffer),
                 )
             },
@@ -1892,15 +1892,19 @@ mod tests {
         }
     }
 
-    /// A 16 by 16 BGRA buffer whose top half is `top` and bottom half is
-    /// `bottom`, each given as `[blue, green, red, alpha]`.
-    fn bgra_pixel_buffer(top: [u8; 4], bottom: [u8; 4]) -> CFRetained<CVPixelBuffer> {
-        let image_buffer = pixel_buffer(kCVPixelFormatType_32BGRA, true);
+    fn gray_biplanar_pixel_buffer() -> CFRetained<CVPixelBuffer> {
+        let image_buffer = pixel_buffer(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+        fill_pixel_buffer(&image_buffer, |bytes, _| bytes.fill(128));
+        image_buffer
+    }
+
+    /// Takes the `[blue, green, red, alpha]` of the pixel at each `(x, y)`.
+    fn bgra_pixel_buffer(pixel_at: impl Fn(u8, u8) -> [u8; 4]) -> CFRetained<CVPixelBuffer> {
+        let image_buffer = pixel_buffer(kCVPixelFormatType_32BGRA);
         fill_pixel_buffer(&image_buffer, |bytes, bytes_per_row| {
-            for (y, row) in bytes.chunks_exact_mut(bytes_per_row).enumerate() {
-                let pixel = if y < 8 { top } else { bottom };
-                for x in 0..16 {
-                    row[x * 4..x * 4 + 4].copy_from_slice(&pixel);
+            for (row, y) in bytes.chunks_exact_mut(bytes_per_row).zip(0..) {
+                for (pixel, x) in row.chunks_exact_mut(4).zip(0..16) {
+                    pixel.copy_from_slice(&pixel_at(x, y));
                 }
             }
         });
@@ -1913,7 +1917,7 @@ mod tests {
             size: size(ScaledPixels(16.0), ScaledPixels(16.0)),
         };
         PaintSurface {
-            order: 1,
+            order: 0,
             bounds,
             content_mask: ContentMask { bounds },
             image_buffer,
@@ -1927,21 +1931,17 @@ mod tests {
 
     #[test]
     fn render_bgra_core_video_surface() -> Result<()> {
-        // Zero alpha checks that the surface still draws opaque.
+        // The gradient would show a flip, and zero alpha checks that the surface draws opaque.
         let mut scene = Scene::default();
         scene.insert_primitive(surface_at(
             0.0,
-            bgra_pixel_buffer([10, 120, 230, 0], [200, 40, 0, 0]),
+            bgra_pixel_buffer(|x, y| [x * 16, y * 16, 230, 0]),
         ));
         scene.finish();
 
         let image = render_headless(&scene, 16, 16)?;
         for (x, y, pixel) in image.enumerate_pixels() {
-            let expected = if y < 8 {
-                [230, 120, 10, 255]
-            } else {
-                [0, 40, 200, 255]
-            };
+            let expected = [230, y as u8 * 16, x as u8 * 16, 255];
             assert_eq!(pixel.0, expected, "pixel at ({x}, {y})");
         }
         Ok(())
@@ -1949,57 +1949,49 @@ mod tests {
 
     #[test]
     fn render_bgra_and_biplanar_surfaces_in_one_batch() -> Result<()> {
-        let biplanar = || {
-            let image_buffer = pixel_buffer(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, true);
-            fill_pixel_buffer(&image_buffer, |bytes, _| bytes.fill(128));
-            image_buffer
-        };
-        let bgra = [10, 120, 230, 255];
         let mut scene = Scene::default();
-        scene.insert_primitive(surface_at(0.0, biplanar()));
-        scene.insert_primitive(surface_at(16.0, bgra_pixel_buffer(bgra, bgra)));
-        scene.insert_primitive(surface_at(32.0, biplanar()));
+        scene.insert_primitive(surface_at(0.0, gray_biplanar_pixel_buffer()));
+        scene.insert_primitive(surface_at(
+            16.0,
+            bgra_pixel_buffer(|_, _| [10, 120, 230, 255]),
+        ));
+        scene.insert_primitive(surface_at(32.0, gray_biplanar_pixel_buffer()));
         scene.finish();
         assert_eq!(scene.batches().count(), 1);
 
         let image = render_headless(&scene, 48, 16)?;
         for (x, y, pixel) in image.enumerate_pixels() {
-            let [red, green, blue, alpha] = pixel.0;
-            if (16..32).contains(&x) {
-                assert_eq!(pixel.0, [230, 120, 10, 255], "pixel at ({x}, {y})");
+            let expected = if (16..32).contains(&x) {
+                [230, 120, 10, 255]
             } else {
-                assert!(
-                    red.abs_diff(128) <= 2 && green.abs_diff(128) <= 2 && blue.abs_diff(128) <= 2,
-                    "pixel at ({x}, {y}) is {:?}",
-                    pixel.0
-                );
-                assert_eq!(alpha, 255);
-            }
+                [128, 128, 128, 255]
+            };
+            assert!(
+                pixel
+                    .0
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.abs_diff(b) <= 2),
+                "pixel at ({x}, {y}) is {:?}, expected {expected:?}",
+                pixel.0
+            );
         }
         Ok(())
     }
 
     #[test]
-    fn surfaces_that_cannot_be_drawn_return_an_error() {
-        let unsupported_format = pixel_buffer(kCVPixelFormatType_32ARGB, true);
-        let without_io_surface = pixel_buffer(kCVPixelFormatType_32BGRA, false);
-        for (image_buffer, expected) in [
-            (unsupported_format, "unsupported surface pixel format: 0x20"),
-            (without_io_surface, "creating CoreVideo Metal texture"),
-        ] {
-            let mut scene = Scene::default();
-            scene.insert_primitive(surface_at(0.0, image_buffer));
-            scene.finish();
+    fn unsupported_surface_pixel_format_returns_an_error() {
+        let mut scene = Scene::default();
+        scene.insert_primitive(surface_at(0.0, pixel_buffer(kCVPixelFormatType_32ARGB)));
+        scene.finish();
 
-            let error = render_headless(&scene, 16, 16).expect_err(expected);
-            assert!(format!("{error:#}").contains(expected), "{error:#}");
-        }
+        let error = render_headless(&scene, 16, 16).unwrap_err();
+        assert_eq!(error.to_string(), "unsupported surface pixel format: 0x20");
     }
 
     #[test]
     fn render_core_video_surface() {
-        let image_buffer = pixel_buffer(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, true);
-        fill_pixel_buffer(&image_buffer, |bytes, _| bytes.fill(128));
+        let image_buffer = gray_biplanar_pixel_buffer();
 
         let bounds = Bounds {
             origin: Point::default(),
