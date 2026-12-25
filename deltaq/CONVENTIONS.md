@@ -97,9 +97,12 @@ zed-industries/gpui. Then set `upstream_pr`.
 - This is a GitHub fork, so `gh` can resolve to upstream. Check that
   `gh repo set-default --view` prints `deltaqdev/gpui`, or pass
   `--repo deltaqdev/gpui`.
-- Fork CI runs only the docs checks. The test jobs need upstream's Namespace
-  runners and fail after 24 hours. Run the tests locally, list them in the pull
-  request, and name the platforms you didn't build.
+- GitHub cancels CI's macOS jobs after 15 minutes when it has no Mac runner
+  free ("The job was not acquired by Runner"), which also fails `tests_pass`.
+  Run their commands from `.github/workflows/native.yml` locally and list them
+  in the pull request.
+- Pull requests never run the iOS, FreeBSD or Intel Mac jobs. Say so when a
+  change touches those platforms.
 - Open pull requests all append to `changes.toml`, so they conflict once one
   merges. Keep both entries, and merge `rexa` into the branch rather than
   rebasing.

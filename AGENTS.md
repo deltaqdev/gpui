@@ -132,5 +132,7 @@ it differs from the rules above, it wins.
 - In `.agents/skills/`, use only the `deltaq-` skills, `gpui-test` and
   `gpui-bench`. The others are upstream's, and some act on zed-industries/gpui,
   like `merge`. Give new skills the `deltaq-` prefix.
-- Fork CI runs only the docs checks. Run the tests yourself, list them in the
-  pull request, and name the platforms you did not build.
+- Fork CI builds and tests Linux, Windows, macOS and web, but GitHub can drop
+  the macOS jobs. When it does, run their commands from
+  `.github/workflows/native.yml` yourself and list them in the pull request.
+  Name the platforms nothing built.
