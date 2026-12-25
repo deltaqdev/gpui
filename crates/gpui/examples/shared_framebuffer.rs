@@ -25,7 +25,7 @@ fn main() {
 mod example {
     use std::ptr::{self, NonNull};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -42,6 +42,7 @@ mod example {
         kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
         kCVPixelFormatType_32BGRA, kCVReturnSuccess,
     };
+    use parking_lot::Mutex;
 
     use crate::example_support;
 
@@ -61,14 +62,39 @@ mod example {
 
     struct Producer {
         buffers: [SharedBuffer; 3],
-        /// The newest finished buffer, which the UI draws next.
-        front: AtomicUsize,
-        /// The buffer the UI drew last and the one before it, packed as
-        /// `last << 2 | previous` so the producer reads both at once.
-        shown: AtomicUsize,
+        rotation: Mutex<Rotation>,
         triple_buffered: AtomicBool,
         frames: AtomicU64,
         running: AtomicBool,
+    }
+
+    /// Which buffers are taken, as indices into `buffers`. One lock covers them
+    /// all, so the producer can't pick a buffer while the UI is taking it.
+    #[derive(Default)]
+    struct Rotation {
+        /// The newest finished buffer, which the UI draws next.
+        front: usize,
+        /// The buffer the UI drew last.
+        last: usize,
+        /// The buffer the UI drew before `last`, which the GPU may still be
+        /// reading: the renderer does not wait for a frame to finish.
+        previous: usize,
+    }
+
+    impl Rotation {
+        /// The buffer for the UI to draw now.
+        fn take_front(&mut self) -> usize {
+            if self.front != self.last {
+                self.previous = self.last;
+                self.last = self.front;
+            }
+            self.front
+        }
+
+        /// The buffer for the producer to write, if one is free.
+        fn free(&self) -> Option<usize> {
+            (0..3).find(|index| ![self.front, self.last, self.previous].contains(index))
+        }
     }
 
     struct FramebufferDemo {
@@ -82,8 +108,7 @@ mod example {
             let buffers = [(); 3].map(|_| framebuffer(WIDTH, HEIGHT));
             let producer = Arc::new(Producer {
                 buffers: buffers.clone().map(SharedBuffer),
-                front: AtomicUsize::new(0),
-                shown: AtomicUsize::new(0),
+                rotation: Mutex::default(),
                 triple_buffered: AtomicBool::new(true),
                 frames: AtomicU64::new(0),
                 running: AtomicBool::new(true),
@@ -125,7 +150,7 @@ mod example {
                     format!("{frames} ({:.0} per second)", frames as f64 / seconds).into(),
                 ),
                 (
-                    "bytes GPUI copies per frame".into(),
+                    "pixel bytes GPUI copies".into(),
                     "0: the GPU samples the IOSurface".into(),
                 ),
                 (
@@ -168,25 +193,22 @@ mod example {
         unsafe { CFRetained::from_raw(buffer) }
     }
 
-    /// Writes a moving pattern until the window closes: when triple buffered,
-    /// into the one buffer the UI is neither about to draw, drawing, nor still
-    /// reading on the GPU (the renderer does not wait for a frame to finish);
-    /// else into the buffer on screen.
+    /// Writes a moving pattern until the window closes: into the free buffer when
+    /// triple buffered, else into the buffer on screen.
     fn produce(producer: &Producer) {
         let mut tick = 0usize;
         while producer.running.load(Ordering::Relaxed) {
-            let front = producer.front.load(Ordering::Acquire);
-            if !producer.triple_buffered.load(Ordering::Relaxed) {
-                draw(&producer.buffers[front].0, tick);
-            } else {
-                let shown = producer.shown.load(Ordering::Acquire);
-                let busy = [front, shown >> 2, shown & 3];
-                let Some(free) = (0..3).find(|index| !busy.contains(index)) else {
+            if producer.triple_buffered.load(Ordering::Relaxed) {
+                let free = producer.rotation.lock().free();
+                let Some(free) = free else {
                     thread::sleep(Duration::from_millis(1));
                     continue;
                 };
                 draw(&producer.buffers[free].0, tick);
-                producer.front.store(free, Ordering::Release);
+                producer.rotation.lock().front = free;
+            } else {
+                let front = producer.rotation.lock().front;
+                draw(&producer.buffers[front].0, tick);
             }
             producer.frames.fetch_add(1, Ordering::Relaxed);
             tick = tick.wrapping_add(1);
@@ -200,11 +222,9 @@ mod example {
             CVPixelBufferGetHeight(buffer),
         );
         // SAFETY: The buffer is a live, non-planar pixel buffer.
-        if unsafe { CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::empty()) }
-            != kCVReturnSuccess
-        {
-            return;
-        }
+        let status =
+            unsafe { CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::empty()) };
+        assert_eq!(status, kCVReturnSuccess, "locking a pixel buffer");
         let row = CVPixelBufferGetBytesPerRow(buffer);
         // SAFETY: While the buffer is locked, its base address points at `row * height`
         // writable bytes, and this thread is their only CPU writer.
@@ -240,13 +260,7 @@ mod example {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             // The pixels change on another thread; ask for the next frame to show them.
             window.request_animation_frame();
-            let front = self.producer.front.load(Ordering::Acquire);
-            let last = self.producer.shown.load(Ordering::Acquire) >> 2;
-            if front != last {
-                self.producer
-                    .shown
-                    .store(front << 2 | last, Ordering::Release);
-            }
+            let front = self.producer.rotation.lock().take_front();
             let buffer = self.buffers[front].clone();
             let triple_buffered = self.producer.triple_buffered.load(Ordering::Relaxed);
             let view = |label: &'static str, fit: ObjectFit, width: f32, height: f32| {
