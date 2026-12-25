@@ -189,3 +189,14 @@ head_sha = "894aaeaced3188695963758d7565c246283874e6"
 ported_from = []
 files = ["crates/gpui/src/element.rs", "crates/gpui/src/window.rs", "crates/gpui/src/window/a11y.rs", "crates/gpui/src/window/a11y/debug.rs"]
 status = "tracking"
+
+[[change]]
+name = "first-pan-step-beyond-slop"
+kind = "upstream-pr"
+summary = "gpui: Content no longer jumps by the touch slop when a drag starts."
+fork_pr = 0
+upstream_pr = 753
+head_sha = "6ef1bd8bd3e27fab6bed02e3832ad5ff51015b5b"
+ported_from = []
+files = ["crates/gpui/src/gestures.rs"]
+status = "merged-upstream"
