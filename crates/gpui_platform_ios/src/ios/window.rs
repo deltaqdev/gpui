@@ -40,7 +40,8 @@ use objc2_ui_kit::{
 };
 use objc2_ui_kit::{
     UICoordinateSpace, UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
-    UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIRectCorner, UIRectEdge, UIScreen,
+    UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIRectCorner, UIRectEdge,
+    UISceneDidActivateNotification, UISceneWillEnterForegroundNotification, UIScreen,
     UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITraitCollection,
     UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView,
     UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
@@ -293,7 +294,7 @@ impl std::ops::Deref for IosWindow {
 
 pub(crate) struct IosWindowState {
     platform: Weak<IosPlatformState>,
-    keyboard_observers:
+    notification_observers:
         RefCell<Vec<Retained<objc2::runtime::ProtocolObject<dyn NSObjectProtocol>>>>,
     owner: ViewOwner,
     /// The Metal-backed UIView
@@ -519,7 +520,7 @@ impl IosWindow {
         let view_size = view.bounds().size;
         let state = IosWindowState {
             platform: Rc::downgrade(platform),
-            keyboard_observers: RefCell::default(),
+            notification_observers: RefCell::default(),
             display_id: Cell::new(screen.id()),
             display_changed_callback: CallbackSlot::default(),
             owner,
@@ -573,6 +574,7 @@ impl IosWindow {
             }
             ViewOwner::Embedder(hosted) => {
                 hosted.start(window.clone(), &self.screen(), self.view.mtm());
+                self.state.register_scene_observers();
             }
         }
         *self.view.ivars().0.borrow_mut() = window.clone();
@@ -714,6 +716,56 @@ impl IosWindowState {
         self.set_keyboard_height(height);
     }
 
+    /// Watches for the scene around a hosted view returning to the foreground.
+    fn register_scene_observers(self: &Rc<Self>) {
+        // SAFETY: The names are constants UIKit exports, and the observers are removed when
+        // the window drops.
+        unsafe {
+            for name in [
+                UISceneWillEnterForegroundNotification,
+                UISceneDidActivateNotification,
+            ] {
+                let window = Rc::downgrade(self);
+                let block = block2::RcBlock::new(move |notification: NonNull<NSNotification>| {
+                    if let Some(window) = window.upgrade() {
+                        window.handle_scene_return(notification.as_ref());
+                    }
+                });
+                let observer = NSNotificationCenter::defaultCenter()
+                    .addObserverForName_object_queue_usingBlock(Some(name), None, None, &block);
+                self.notification_observers.borrow_mut().push(observer);
+            }
+        }
+    }
+
+    /// Draws again after the background, where iOS can discard what the layer shows and
+    /// drop a frame presented before the scene is active.
+    fn handle_scene_return(&self, notification: &NSNotification) {
+        let Some(hosted) = self.hosted() else {
+            return;
+        };
+        let Some(window) = self.view.window() else {
+            // A covered screen draws when it is shown again.
+            self.force_next_frame.set(true);
+            return;
+        };
+        let is_own_scene = match (notification.object(), window.windowScene()) {
+            (Some(returned), Some(own)) => {
+                std::ptr::addr_eq(Retained::as_ptr(&returned), Retained::as_ptr(&own))
+            }
+            _ => true,
+        };
+        if !is_own_scene {
+            return;
+        }
+        self.force_next_frame.set(true);
+        if !hosted.is_live() {
+            self.render_now(PresentTiming::Immediate, true);
+        } else if let Some(frames) = hosted.frames() {
+            frames.wake();
+        }
+    }
+
     fn register_keyboard_observers(self: &Rc<Self>) {
         unsafe {
             let notification_center = NSNotificationCenter::defaultCenter();
@@ -756,7 +808,7 @@ impl IosWindowState {
                 None,
                 &hide_block,
             );
-            self.keyboard_observers
+            self.notification_observers
                 .borrow_mut()
                 .extend([frame_observer, hide_observer]);
         }
@@ -1047,7 +1099,7 @@ impl Drop for IosWindow {
         if let Some(platform) = self.platform.upgrade() {
             platform.application.unregister_window(&self.state);
         }
-        let observers = std::mem::take(&mut *self.keyboard_observers.borrow_mut());
+        let observers = std::mem::take(&mut *self.notification_observers.borrow_mut());
         for observer in observers {
             unsafe { NSNotificationCenter::defaultCenter().removeObserver((&*observer).as_ref()) };
         }

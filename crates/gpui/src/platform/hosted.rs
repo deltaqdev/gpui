@@ -1,4 +1,9 @@
 //! Windows whose content lives in a native view owned by an embedder.
+//!
+//! Each hosted window follows the appearance of its own view. As with any window, a change
+//! updates [`Window::appearance`](crate::Window::appearance) but doesn't draw: views that
+//! depend on it refresh from
+//! [`Window::observe_window_appearance`](crate::Window::observe_window_appearance).
 
 use raw_window_handle::RawWindowHandle;
 use thiserror::Error;
@@ -44,7 +49,8 @@ pub enum HostedAttach {
 pub enum HostedSurfaceState {
     /// The window draws on demand and receives input.
     Live,
-    /// The last frame stays on screen. Only [`PlatformHostedSurface::render_now`] draws.
+    /// The last frame stays on screen. Only [`PlatformHostedSurface::render_now`] draws, and
+    /// the window itself when the system may have discarded that frame in the background.
     Frozen,
 }
 
@@ -68,6 +74,10 @@ pub trait PlatformHostedSurface {
     fn state(&self) -> HostedSurfaceState;
 
     /// Starts or stops drawing. The window reports itself as hidden while `Frozen`.
+    ///
+    /// Going `Live` draws what changed in the meantime, so it needs no
+    /// [`Self::render_now`] after it. After the background, the window also draws again by
+    /// itself once its scene is active.
     fn set_state(&self, state: HostedSurfaceState);
 
     /// Sets whether this window has the application's focus. Hosted windows open inactive.

@@ -11,7 +11,9 @@ mod app {
         EntityInputHandler, FocusHandle, Pixels, Point, Role, UTF16Selection,
         UniformListScrollHandle, Window, WindowAppearance, WindowHandle, WindowKind, WindowOptions,
         canvas, div,
-        hosted::{HostedAttach, HostedSurfaceState, HostedTarget, PlatformHostedSurface},
+        hosted::{
+            HostedAttach, HostedSurfaceState, HostedTarget, PlatformHostedSurface, PresentTiming,
+        },
         prelude::*,
         px, rgb, text, uniform_list,
     };
@@ -61,8 +63,16 @@ mod app {
     }
 
     impl Screen {
-        fn new(name: String, depth: usize, taps: Entity<Taps>, cx: &mut Context<Self>) -> Self {
+        fn new(
+            name: String,
+            depth: usize,
+            taps: Entity<Taps>,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> Self {
             cx.observe(&taps, |_, _, cx| cx.notify()).detach();
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                .detach();
             Self {
                 name,
                 depth,
@@ -272,6 +282,10 @@ mod app {
             Some(element_bounds)
         }
 
+        fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+            Some(self.note.encode_utf16().count())
+        }
+
         fn character_index_for_point(
             &mut self,
             _: Point<Pixels>,
@@ -332,7 +346,7 @@ mod app {
                                 inactive_frame_interval: None,
                                 ..Default::default()
                             },
-                            |_, cx| cx.new(|cx| Screen::new(name, depth, taps, cx)),
+                            |window, cx| cx.new(|cx| Screen::new(name, depth, taps, window, cx)),
                         )
                         .expect("opening a hosted window");
                     let control = app
@@ -566,6 +580,14 @@ mod app {
             } else {
                 HostedSurfaceState::Frozen
             });
+            // Not needed, but iOS then loses both frames, which shows that the window
+            // recovers by itself.
+            if foreground
+                && surface.appeared.get()
+                && std::env::var_os("HOSTED_EXAMPLE_PRESENT_TWICE").is_some()
+            {
+                surface.control.render_now(PresentTiming::Immediate, false);
+            }
         }
         eprintln!("hosted example: foreground: {foreground}");
     }
