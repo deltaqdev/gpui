@@ -1276,9 +1276,15 @@ impl MetalRenderer {
                 let cb_cr_metal_texture = CVMetalTextureGetTexture(&cb_cr_texture)
                     .context("retrieving chroma Metal texture")?;
                 command_encoder.setRenderPipelineState(&self.surfaces_pipeline_state);
-                // SAFETY: Both planes match their shader texture slots. The frame completion
-                // handler retains the CoreVideo wrappers until GPU reads finish.
+                // SAFETY: The size is copied from a live value, and both planes match their shader
+                // texture slots. The frame completion handler retains the CoreVideo wrappers until
+                // GPU reads finish.
                 unsafe {
+                    command_encoder.setVertexBytes_length_atIndex(
+                        ptr::NonNull::from(&texture_size).cast(),
+                        mem::size_of_val(&texture_size),
+                        SurfaceInputIndex::TextureSize as usize,
+                    );
                     command_encoder.setFragmentTexture_atIndex(
                         Some(&y_metal_texture),
                         SurfaceInputIndex::YTexture as usize,
@@ -1294,24 +1300,21 @@ impl MetalRenderer {
                 let bgra_metal_texture = CVMetalTextureGetTexture(&bgra_texture)
                     .context("retrieving BGRA Metal texture")?;
                 command_encoder.setRenderPipelineState(&self.bgra_surfaces_pipeline_state);
-                // SAFETY: The texture matches its shader texture slot. The frame completion
-                // handler retains the CoreVideo wrapper until GPU reads finish.
+                // SAFETY: The size is copied from a live value, and the texture matches its shader
+                // texture slot. The frame completion handler retains the CoreVideo wrapper until
+                // GPU reads finish.
                 unsafe {
+                    command_encoder.setVertexBytes_length_atIndex(
+                        ptr::NonNull::from(&texture_size).cast(),
+                        mem::size_of_val(&texture_size),
+                        SurfaceInputIndex::TextureSize as usize,
+                    );
                     command_encoder.setFragmentTexture_atIndex(
                         Some(&bgra_metal_texture),
                         SurfaceInputIndex::BgraTexture as usize,
                     );
                 }
                 surface_textures.push(bgra_texture);
-            }
-
-            // SAFETY: The size is copied from a live value that matches the vertex shader's slot.
-            unsafe {
-                command_encoder.setVertexBytes_length_atIndex(
-                    ptr::NonNull::from(&texture_size).cast(),
-                    mem::size_of_val(&texture_size),
-                    SurfaceInputIndex::TextureSize as usize,
-                );
             }
 
             // SAFETY: This draws one instance within the uploaded scene's surface range.
