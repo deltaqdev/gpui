@@ -1589,6 +1589,8 @@ pub struct Window {
     /// Whether the momentum step being dispatched moved a scroll container, or
     /// `None` while no container took it.
     momentum_step_moved: Option<bool>,
+    /// How many momentum steps in a row nothing reacted to.
+    idle_momentum_steps: usize,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
@@ -2793,6 +2795,7 @@ impl Window {
                     .map_or_else(GestureTuning::default, |gestures| gestures.tuning()),
             ),
             momentum_step_moved: None,
+            idle_momentum_steps: 0,
             touch_prediction_enabled: true,
             long_press_timer: None,
             long_press_capture: None,
@@ -6847,6 +6850,9 @@ impl Window {
         {
             self.dispatch_recognized_touch_gesture(touch_drag, cx);
         }
+        if event.phase == crate::TouchPhase::Started {
+            self.idle_momentum_steps = 0;
+        }
         if event.phase == crate::TouchPhase::Started
             && self.touch_gestures.pending_long_press().is_some()
         {
@@ -6968,17 +6974,28 @@ impl Window {
             return;
         };
         self.momentum_step_moved = None;
+        let updates = self.invalidator.update_count();
         self.dispatch_recognized_touch_gesture(step, cx);
-        if self.momentum_step_moved.take() == Some(false)
-            && let Some(ended) = self.touch_gestures.end_momentum()
-        {
+        let ends = match self.momentum_step_moved.take() {
+            Some(moved) => !moved,
+            // No container took the step. A listener that scrolls by itself redraws for it, if
+            // not for each one: a terminal moves by whole lines.
+            None if self.invalidator.update_count() == updates => {
+                self.idle_momentum_steps += 1;
+                self.idle_momentum_steps >= 3
+            }
+            None => {
+                self.idle_momentum_steps = 0;
+                false
+            }
+        };
+        if ends && let Some(ended) = self.touch_gestures.end_momentum() {
             self.dispatch_recognized_touch_gesture(ended, cx);
         }
     }
 
     /// Scroll containers report how far they moved for a scroll event that asked
-    /// for `delta`. Listeners that scroll by themselves don't have to: a fling
-    /// that no container took runs its whole course.
+    /// for `delta`. Listeners that scroll by themselves don't have to.
     pub(crate) fn record_scroll(&mut self, delta: Pixels, moved: Pixels) {
         // Shorter steps say nothing: rounding alone can swallow them.
         if delta.abs() >= px(0.1) {
@@ -11096,6 +11113,65 @@ mod tests {
             touch(cx, TouchPhase::Started, 150., None);
             touch(cx, TouchPhase::Ended, 150., None);
             assert_eq!(clicks.get(), 2, "list: {with_list}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_fling_nothing_scrolls_for_ends(cx: &mut TestAppContext) {
+        struct Page {
+            scrolls_itself: bool,
+            clicks: usize,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("page")
+                    .size_full()
+                    .on_click(cx.listener(|this, _, _, _| this.clicks += 1))
+                    .when(self.scrolls_itself, |page| {
+                        page.on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                    })
+            }
+        }
+
+        for scrolls_itself in [false, true] {
+            let window = cx.add_window(|_, _| Page {
+                scrolls_itself,
+                clicks: 0,
+            });
+            let released = Instant::now();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let mut touch = |phase, x: f32, milliseconds| {
+                    let event = TouchEvent {
+                        id: TouchId(1),
+                        phase,
+                        position: point(px(x), px(50.)),
+                        predicted_position: None,
+                        force: None,
+                        timestamp: Some(released - Duration::from_millis(milliseconds)),
+                    };
+                    window.dispatch_event(event.to_platform_input(), cx);
+                };
+                touch(TouchPhase::Started, 50., 40);
+                touch(TouchPhase::Moved, 90., 20);
+                touch(TouchPhase::Moved, 130., 1);
+                touch(TouchPhase::Ended, 130., 0);
+                assert!(window.touch_gestures.has_momentum());
+                for step in 1..=3 {
+                    let now = released + Duration::from_millis(1000 + 16 * step);
+                    window.tick_touch_momentum(now, cx);
+                    window.draw(cx).clear(cx);
+                }
+                assert_eq!(window.touch_gestures.has_momentum(), scrolls_itself);
+            })
+            .unwrap();
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                dispatch_touch(window, cx, TouchId(2), phase, 50.);
+            }
+            let clicks = window.read_with(cx, |page, _| page.clicks).unwrap();
+            assert_eq!(clicks, usize::from(!scrolls_itself));
         }
     }
 
