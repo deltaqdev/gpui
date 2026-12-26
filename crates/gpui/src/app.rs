@@ -1611,6 +1611,25 @@ impl App {
         (result, self.entities.pop_access_scope())
     }
 
+    /// Runs `read` and returns the entities it accessed, those it created
+    /// included. With [`Self::observe_entity_id`] this lets state outside a
+    /// window, such as a native menu, follow what it was built from, the way
+    /// a view follows what it read while drawing.
+    pub fn track_reads<R>(&mut self, read: impl FnOnce(&mut App) -> R) -> (R, FxHashSet<EntityId>) {
+        self.detect_accessed_entities(read)
+    }
+
+    /// Like [`Self::observe`], for an entity known only by its id. It ends when
+    /// `on_notify` returns `false`, the entity is released or the subscription
+    /// is dropped.
+    pub fn observe_entity_id(
+        &mut self,
+        entity_id: EntityId,
+        on_notify: impl FnMut(&mut App) -> bool + 'static,
+    ) -> Subscription {
+        self.new_observer(entity_id, Box::new(on_notify))
+    }
+
     pub(crate) fn record_entities_accessed(
         &mut self,
         window_handle: AnyWindowHandle,
@@ -3993,6 +4012,40 @@ mod test {
         SystemWindowTab, SystemWindowTabController, TestAppContext, Window, WindowId,
         WindowOptions,
     };
+
+    #[gpui::test]
+    fn test_tracked_reads_can_be_observed(cx: &mut TestAppContext) {
+        let read_before = cx.new(|_| 1);
+        let unread = cx.new(|_| 2);
+        let notified = Rc::new(Cell::new(0));
+
+        let subscriptions = cx.update(|cx| {
+            // A read outside the scope must not hide the one inside it.
+            read_before.read(cx);
+            let (value, entities) = cx.track_reads(|cx| *read_before.read(cx));
+            assert_eq!(value, 1);
+            assert!(entities.contains(&read_before.entity_id()));
+            assert!(!entities.contains(&unread.entity_id()));
+            entities
+                .into_iter()
+                .map(|entity_id| {
+                    let notified = notified.clone();
+                    cx.observe_entity_id(entity_id, move |_| {
+                        notified.set(notified.get() + 1);
+                        true
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+
+        read_before.update(cx, |_, cx| cx.notify());
+        unread.update(cx, |_, cx| cx.notify());
+        assert_eq!(notified.get(), 1);
+
+        drop(subscriptions);
+        read_before.update(cx, |_, cx| cx.notify());
+        assert_eq!(notified.get(), 1);
+    }
 
     #[gpui::test]
     fn test_sync_tab_group_follows_platform_grouping(cx: &mut TestAppContext) {

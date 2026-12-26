@@ -311,3 +311,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/elements/list.rs", "crates/gpui/src/elements/uniform_list.rs", "crates/gpui/src/gestures.rs", "crates/gpui/src/window.rs", "crates/gpui/src/window/overscroll.rs"]
 status = "tracking"
+
+[[change]]
+name = "track-reads"
+kind = "own"
+summary = "gpui: `App::track_reads` and `App::observe_entity_id` let state outside a window, such as native bars and menus, follow the entities it was built from."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/app.rs"]
+status = "tracking"
