@@ -3589,7 +3589,8 @@ impl Interactivity {
             let line_height = window.line_height();
             let scroll_max = self.scroll_max.get();
             let scroller = crate::window::ScrollerKey::new(&scroll_offset);
-            window.update_scroller_hitbox(scroller, hitbox.id);
+            let below = scroll_max.y + scroll_offset.borrow().y;
+            window.update_scroller(scroller, hitbox.id, below);
             let hitbox = hitbox.clone();
             let current_view = window.current_view();
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {

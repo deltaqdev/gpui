@@ -22,6 +22,9 @@ const SPRING_FREQUENCY: f32 = 10.;
 /// A bounce this close to its end looks finished, so a touch taps instead of catching it.
 const CATCH_DISTANCE: Pixels = px(8.);
 
+/// Less content than this below a container's end is rounding.
+const MIN_BELOW: Pixels = px(1.);
+
 /// The container that is, or can be, pulled past its end.
 pub(super) struct Overscroll {
     /// How far the content is drawn from its end, positive when it is below its start.
@@ -31,6 +34,9 @@ pub(super) struct Overscroll {
     view: EntityId,
     /// How far the finger has pulled, before resistance.
     pulled: Pixels,
+    /// How far the container could scroll down when it was last painted. None at its end, until
+    /// the content grows.
+    below: Pixels,
     spring: Option<Spring>,
 }
 
@@ -67,10 +73,21 @@ impl Overscroll {
         hit_test.ids.contains(&self.scroller.1)
     }
 
-    pub(super) fn update_hitbox(&mut self, scroller: ScrollerKey, hitbox: HitboxId) {
+    pub(super) fn update(&mut self, scroller: ScrollerKey, hitbox: HitboxId, below: Pixels) {
         if self.scroller.0 == scroller {
             self.scroller.1 = hitbox;
+            self.below = below;
         }
+    }
+
+    /// The part of `pulled` that scrolls content which has grown below the end by now.
+    fn grown_below(&mut self, pulled: Pixels) -> Pixels {
+        if pulled > px(0.) || self.below < MIN_BELOW {
+            return px(0.);
+        }
+        let scrolled = pulled.max(-self.below);
+        self.below += scrolled;
+        scrolled
     }
 
     fn pull(&mut self, pulled: Pixels, cx: &mut App) {
@@ -135,6 +152,7 @@ impl Window {
             scroller,
             view,
             pulled: px(0.),
+            below: px(0.),
             spring: None,
         });
         true
@@ -151,13 +169,17 @@ impl Window {
             overscroll.catch();
             let mut delta = event_delta(&event);
             let pulled = overscroll.pulled + delta.y;
-            if f32::from(overscroll.pulled) * f32::from(pulled) > 0. {
-                overscroll.pull(pulled, cx);
-                delta.y = px(0.);
+            let is_back = f32::from(overscroll.pulled) * f32::from(pulled) <= 0.;
+            // Back at its end, the content scrolls by what is left of the step.
+            delta.y = if is_back {
+                pulled
             } else {
-                // The content is back at its end. What is left of the step scrolls it.
+                overscroll.grown_below(pulled)
+            };
+            if delta.y == pulled {
                 self.end_overscroll(cx);
-                delta.y = pulled;
+            } else {
+                overscroll.pull(pulled - delta.y, cx);
             }
             event.delta = ScrollDelta::Pixels(delta);
         }
@@ -656,6 +678,38 @@ mod tests {
                 test.touch(cx, TouchPhase::Started, 50., None);
                 test.touch(cx, TouchPhase::Ended, 50., None);
                 assert_eq!(test.clicks.get(), 1);
+            }
+        }
+    }
+
+    /// As if it had been so long all along: the finger's whole way scrolls it, up to its new end.
+    #[gpui::test]
+    fn content_that_grows_below_a_pull_scrolls(cx: &mut TestAppContext) {
+        // The first 8 px of the way are the slop.
+        for (rows, scrolled, pulled) in [(10, -192_f32, 0_f32), (4, -100., -43.3)] {
+            for kind in Kind::with_rows(2) {
+                let test = Test::with_rows(kind, 2, true, true, cx);
+                test.drag(cx, 250., 200.);
+                assert!(test.is_pulled(cx));
+                assert_eq!(test.kind.offset(), px(0.));
+
+                if let Kind::List(state) = &test.kind {
+                    state.splice(2..2, rows - 2);
+                }
+                let grow = |page: &mut Page, _: &mut Window, cx: &mut Context<Page>| {
+                    page.rows = rows;
+                    cx.notify();
+                };
+                test.window.update(cx, grow).unwrap();
+                test.update(cx, |_, _| {});
+                test.touch(cx, TouchPhase::Moved, 50., None);
+                assert!((f32::from(test.kind.offset()) - scrolled).abs() < 0.1);
+                let distance = test.update(cx, |window, _| {
+                    let overscroll = window.overscroll.as_ref();
+                    overscroll.map_or(0., |overscroll| f32::from(overscroll.distance.get()))
+                });
+                assert!((distance - pulled).abs() < 0.1, "{distance}");
+                test.touch(cx, TouchPhase::Cancelled, 50., None);
             }
         }
     }

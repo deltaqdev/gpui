@@ -7171,14 +7171,20 @@ impl Window {
     }
 
     /// Called when a scroll container is painted, as its hitbox is another one in each frame.
-    pub(crate) fn update_scroller_hitbox(&mut self, scroller: ScrollerKey, hitbox: HitboxId) {
+    /// It can scroll down by `below`.
+    pub(crate) fn update_scroller(
+        &mut self,
+        scroller: ScrollerKey,
+        hitbox: HitboxId,
+        below: Pixels,
+    ) {
         for (key, id) in &mut self.touch_scrollers {
             if *key == scroller {
                 *id = hitbox;
             }
         }
         if let Some(overscroll) = self.overscroll.as_mut() {
-            overscroll.update_hitbox(scroller, hitbox);
+            overscroll.update(scroller, hitbox, below);
         }
     }
 

@@ -1642,7 +1642,11 @@ impl Element for List {
         let mut scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
         let scroller = ScrollerKey::new(&list_state.0);
-        window.update_scroller_hitbox(scroller, hitbox_id);
+        let below = {
+            let state = list_state.0.borrow();
+            state.scroll_max(height) - state.scroll_top(&scroll_top)
+        };
+        window.update_scroller(scroller, hitbox_id, below);
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
                 let mut state = list_state.0.borrow_mut();
