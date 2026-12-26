@@ -4433,6 +4433,13 @@ mod test {
         assert_eq!(restart_arguments, arguments);
     }
 
+    #[gpui::test]
+    fn test_try_update_fails_amid_an_update(cx: &mut TestAppContext) {
+        let async_cx = cx.to_async();
+        assert!(async_cx.try_update(|_| {}).is_ok());
+        cx.update(|_| assert!(async_cx.try_update(|_| {}).is_err()));
+    }
+
     fn missing_glyph(grapheme: &'static str) -> MissingGlyph {
         MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
     }

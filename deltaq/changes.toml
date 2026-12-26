@@ -322,3 +322,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui/src/app.rs"]
 status = "tracking"
+
+[[change]]
+name = "try-update"
+kind = "own"
+summary = "gpui: `AsyncApp::try_update` fails instead of panicking when the app is being updated already, for platform callbacks that can arrive in the middle of an update."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/app/async_context.rs"]
+status = "tracking"

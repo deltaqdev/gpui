@@ -179,6 +179,14 @@ impl AsyncApp {
         lock.update(f)
     }
 
+    /// Like [`update`](Self::update), but fails instead of panicking when the app is being updated
+    /// already or is gone. For platform callbacks that can arrive in the middle of an update.
+    pub fn try_update<R>(&self, f: impl FnOnce(&mut App) -> R) -> Result<R> {
+        let app = self.app.upgrade().context("app was released")?;
+        let mut lock = app.try_borrow_mut()?;
+        Ok(lock.update(f))
+    }
+
     /// Arrange for the given callback to be invoked whenever the given entity emits an event of a given type.
     /// The callback is provided a handle to the emitting entity and a reference to the emitted event.
     pub fn subscribe<T, Event>(
