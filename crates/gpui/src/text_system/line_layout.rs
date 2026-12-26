@@ -478,6 +478,7 @@ impl LineLayout {
         text: &str,
         wrap_width: Pixels,
         max_lines: Option<usize>,
+        trailing_spaces_hang: bool,
         scratch: &mut WrapScratch,
     ) -> SmallVec<[WrapBoundary; 1]> {
         let mut boundaries = SmallVec::new();
@@ -551,7 +552,8 @@ impl LineLayout {
             let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
             let width = next_x - last_boundary_x;
 
-            if width > wrap_width && boundary > last_boundary {
+            let hangs = trailing_spaces_hang && byte == b' ';
+            if width > wrap_width && boundary > last_boundary && !hangs {
                 // When used line_clamp, we should limit the number of lines.
                 if let Some(max_lines) = max_lines
                     && boundaries.len() >= max_lines.saturating_sub(1)
@@ -777,6 +779,8 @@ pub(crate) struct LineLayoutCache {
     font_generation: Arc<AtomicUsize>,
     /// Records the generation represented by both frame caches.
     cached_font_generation: AtomicUsize,
+    /// See [`TextSystem::set_trailing_spaces_hang`].
+    trailing_spaces_hang: bool,
 }
 
 #[derive(Default)]
@@ -810,6 +814,7 @@ impl LineLayoutCache {
     pub fn new(
         platform_text_system: Arc<dyn PlatformTextSystem>,
         font_generation: Arc<AtomicUsize>,
+        trailing_spaces_hang: bool,
     ) -> Self {
         let cached_font_generation = font_generation.load(Ordering::Acquire);
         Self {
@@ -818,6 +823,7 @@ impl LineLayoutCache {
             platform_text_system,
             font_generation,
             cached_font_generation: AtomicUsize::new(cached_font_generation),
+            trailing_spaces_hang,
         }
     }
 
@@ -953,6 +959,7 @@ impl LineLayoutCache {
                     text.as_ref(),
                     wrap_width,
                     max_lines,
+                    self.trailing_spaces_hang,
                     &mut self.wrap_scratch.borrow_mut(),
                 )
             } else {
@@ -1313,7 +1320,7 @@ mod tests {
         layout.len = "你好".len();
         assert_eq!(
             layout
-                .compute_wrap_boundaries("你好", px(15.), None, &mut WrapScratch::default())
+                .compute_wrap_boundaries("你好", px(15.), None, false, &mut WrapScratch::default())
                 .as_slice(),
             &[WrapBoundary {
                 run_ix: 0,
@@ -1326,9 +1333,59 @@ mod tests {
         layout.len = 1;
         assert!(
             layout
-                .compute_wrap_boundaries("a", px(10.), None, &mut WrapScratch::default())
+                .compute_wrap_boundaries("a", px(10.), None, false, &mut WrapScratch::default())
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn test_spaces_after_a_word_can_hang() {
+        let rows = |text: &str, trailing_spaces_hang| {
+            let mut layout = make_layout(
+                (0..text.len())
+                    .map(|index| glyph_at(index as f32 * 10., index))
+                    .collect(),
+            );
+            layout.width = px(text.len() as f32 * 10.);
+            layout.len = text.len();
+            let mut rows = Vec::new();
+            let mut start = 0;
+            for boundary in layout.compute_wrap_boundaries(
+                text,
+                px(50.),
+                None,
+                trailing_spaces_hang,
+                &mut WrapScratch::default(),
+            ) {
+                rows.push(text[start..boundary.glyph_ix].to_string());
+                start = boundary.glyph_ix;
+            }
+            rows.push(text[start..].to_string());
+            rows
+        };
+
+        // The second word ends at the wrap width, so the space after it lies behind it.
+        assert_eq!(rows("ab cd ef", false), ["ab ", "cd ef"]);
+        assert_eq!(rows("ab cd ef", true), ["ab cd ", "ef"]);
+        assert_eq!(rows("ab cd   ef", true), ["ab cd   ", "ef"]);
+        // The end of a text that is being typed or streamed.
+        assert_eq!(rows("ab cd ", false), ["ab ", "cd "]);
+        assert_eq!(rows("ab cd ", true), ["ab cd "]);
+        // A word that doesn't fit itself still moves, and one wider than a row still breaks.
+        assert_eq!(rows("ab cde f", true), ["ab ", "cde f"]);
+        assert_eq!(rows("abcdefg h", true), ["abcde", "fg h"]);
+    }
+
+    #[test]
+    fn spaces_hang_in_windows_opened_after_the_switch() {
+        let text_system = Arc::new(TextSystem::new(Arc::new(NoopTextSystem::new())));
+        let hangs = |window: &WindowTextSystem| window.line_layout_cache.trailing_spaces_hang;
+        let before = WindowTextSystem::new(text_system.clone());
+        text_system.set_trailing_spaces_hang(true);
+        let after = WindowTextSystem::new(text_system);
+
+        assert!(!hangs(&before));
+        assert!(hangs(&after));
     }
 
     #[test]
@@ -1405,7 +1462,13 @@ mod tests {
             layout.width = px(indices.len() as f32 * 10.);
             layout.len = text.len();
             assert_eq!(
-                layout.compute_wrap_boundaries(text, px(40.), None, &mut WrapScratch::default()),
+                layout.compute_wrap_boundaries(
+                    text,
+                    px(40.),
+                    None,
+                    false,
+                    &mut WrapScratch::default()
+                ),
                 expected_boundaries
                     .into_iter()
                     .map(|glyph_ix| WrapBoundary {
@@ -1431,7 +1494,7 @@ mod tests {
         layout.len = text.len();
         assert_eq!(
             layout
-                .compute_wrap_boundaries(text, px(60.), None, &mut WrapScratch::default())
+                .compute_wrap_boundaries(text, px(60.), None, false, &mut WrapScratch::default())
                 .as_slice(),
             &[WrapBoundary {
                 run_ix: 0,
@@ -1530,10 +1593,12 @@ mod tests {
             font_id: FontId(1),
         }];
 
-        let cold_cache = LineLayoutCache::new(Arc::new(NoopTextSystem::new()), Arc::default());
+        let cold_cache =
+            LineLayoutCache::new(Arc::new(NoopTextSystem::new()), Arc::default(), false);
         let cold = cold_cache.layout_wrapped_line("ab", px(0.), &runs, Some(px(0.)), None);
 
-        let warm_cache = LineLayoutCache::new(Arc::new(NoopTextSystem::new()), Arc::default());
+        let warm_cache =
+            LineLayoutCache::new(Arc::new(NoopTextSystem::new()), Arc::default(), false);
         warm_cache.layout_wrapped_line("ab", px(0.), &runs, Some(-px(0.)), None);
         let warm = warm_cache.layout_wrapped_line("ab", px(0.), &runs, Some(px(0.)), None);
 
@@ -1547,7 +1612,7 @@ mod tests {
             len: text.len(),
             font_id: FontId(1),
         }];
-        let cache = LineLayoutCache::new(Arc::new(NoopTextSystem::new()), Arc::default());
+        let cache = LineLayoutCache::new(Arc::new(NoopTextSystem::new()), Arc::default(), false);
 
         let unclamped = cache.layout_wrapped_line(text, px(14.), &runs, Some(px(50.)), None);
         assert!(unclamped.wrap_boundaries.len() > 1);

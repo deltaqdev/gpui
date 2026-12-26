@@ -289,3 +289,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/window.rs"]
 status = "tracking"
+
+[[change]]
+name = "trailing-spaces-hang"
+kind = "own"
+summary = "gpui: With `TextSystem::set_trailing_spaces_hang`, the spaces after a word reach past the wrap width, as in browsers and native iOS text, so a word that fits stays on its row. Off by default."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/text_system.rs", "crates/gpui/src/text_system/line_layout.rs"]
+status = "tracking"

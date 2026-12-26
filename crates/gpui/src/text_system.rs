@@ -36,7 +36,7 @@ use std::{
     ops::{Deref, DerefMut, Range},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -239,6 +239,7 @@ pub struct TextSystem {
     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<CharWidthCache>>>,
     fallback_font_stack: SmallVec<[Font; 2]>,
     font_generation: Arc<AtomicUsize>,
+    trailing_spaces_hang: AtomicBool,
     missing_glyph_reporter: Arc<MissingGlyphReporter>,
     missing_glyph_receiver: Mutex<Option<MissingGlyphReceiver>>,
 }
@@ -275,6 +276,7 @@ impl TextSystem {
                 font("Arial"), // macOS, Windows
             ],
             font_generation: Arc::default(),
+            trailing_spaces_hang: AtomicBool::default(),
             missing_glyph_reporter: Arc::new(MissingGlyphReporter {
                 generation: missing_glyph_generation.clone(),
                 sender,
@@ -307,6 +309,13 @@ impl TextSystem {
         self.missing_glyph_reporter.reset();
         self.font_generation.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+
+    /// Sets whether the spaces after a word may reach past the wrap width, as in browsers and
+    /// native iOS text. They don't by default: a word that fits at the end of a row moves to the
+    /// next one if the space after it doesn't fit. Applies to windows opened afterwards.
+    pub fn set_trailing_spaces_hang(&self, hang: bool) {
+        self.trailing_spaces_hang.store(hang, Ordering::Relaxed);
     }
 
     /// Takes the receiver for missing-glyph reports.
@@ -664,6 +673,7 @@ impl WindowTextSystem {
             line_layout_cache: LineLayoutCache::new(
                 text_system.platform_text_system.clone(),
                 text_system.font_generation.clone(),
+                text_system.trailing_spaces_hang.load(Ordering::Relaxed),
             ),
             font_runs_buffer: Cell::default(),
             font_cache: RefCell::new(WindowFontCache {
