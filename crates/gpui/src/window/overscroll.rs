@@ -110,8 +110,9 @@ impl Overscroll {
 }
 
 impl Window {
-    /// Called by a scroll container that can scroll vertically, for each step it receives. If no
-    /// container moves for the step, the first one to call this is pulled past its end.
+    /// Called by a scroll container that can scroll vertically, or bounces while its content fits,
+    /// for each step it receives. If no container moves for the step, the first one to call this
+    /// is pulled past its end.
     ///
     /// Returns whether it can be. The container must then keep its offset within the content.
     pub(crate) fn offer_overscroll(
@@ -249,7 +250,8 @@ mod tests {
         AppContext as _, Context, FollowMode, InputEvent as _, InteractiveElement as _,
         IntoElement, ListAlignment, ListState, ParentElement as _, Render, ScrollHandle,
         StatefulInteractiveElement as _, Styled as _, TestAppContext, TouchEvent, TouchId,
-        UniformListScrollHandle, WindowHandle, canvas, div, list, point, size, uniform_list,
+        UniformListScrollHandle, WindowHandle, canvas, div, list, point,
+        prelude::FluentBuilder as _, size, uniform_list,
     };
     use std::time::Duration;
 
@@ -262,10 +264,14 @@ mod tests {
 
     impl Kind {
         fn all() -> [Self; 3] {
+            Self::with_rows(10)
+        }
+
+        fn with_rows(rows: usize) -> [Self; 3] {
             [
                 Self::Div(ScrollHandle::new()),
                 Self::UniformList(UniformListScrollHandle::new()),
-                Self::List(ListState::new(10, ListAlignment::Top, px(1000.))),
+                Self::List(ListState::new(rows, ListAlignment::Top, px(1000.))),
             ]
         }
 
@@ -279,10 +285,12 @@ mod tests {
         }
     }
 
-    /// Ten rows of 100 px in a view of 300 px. The top of the first and last row are recorded
+    /// Rows of 100 px in a view of 300 px. The top of the first and tenth row are recorded
     /// where they are drawn.
     struct Page {
         kind: Kind,
+        rows: usize,
+        always_bounces: bool,
         first: Rc<Cell<Pixels>>,
         last: Rc<Cell<Pixels>>,
         clicks: Rc<Cell<usize>>,
@@ -309,6 +317,7 @@ mod tests {
                         |_, _, _, _| {},
                     ))
             };
+            let (rows, always) = (self.rows, self.always_bounces);
             match &self.kind {
                 Kind::Div(handle) => div()
                     .id("page")
@@ -317,18 +326,21 @@ mod tests {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(handle)
-                    .children((0..10).map(row))
+                    .when(always, |page| page.always_bounce())
+                    .children((0..rows).map(row))
                     .into_any_element(),
                 Kind::UniformList(handle) => {
-                    uniform_list("page", 10, move |range, _, _| range.map(&row).collect())
+                    uniform_list("page", rows, move |range, _, _| range.map(&row).collect())
                         .size_full()
                         .track_scroll(handle)
+                        .when(always, |page| page.always_bounce())
                         .into_any_element()
                 }
                 Kind::List(state) => list(state.clone(), move |index, _, _| {
                     row(index).into_any_element()
                 })
                 .size_full()
+                .when(always, |page| page.always_bounce())
                 .into_any_element(),
             }
         }
@@ -344,6 +356,16 @@ mod tests {
 
     impl Test {
         fn new(kind: Kind, bounces: bool, cx: &mut TestAppContext) -> Self {
+            Self::with_rows(kind, 10, false, bounces, cx)
+        }
+
+        fn with_rows(
+            kind: Kind,
+            rows: usize,
+            always_bounces: bool,
+            bounces: bool,
+            cx: &mut TestAppContext,
+        ) -> Self {
             let first = Rc::new(Cell::new(px(-1.)));
             let last = Rc::new(Cell::new(px(-1.)));
             let clicks = Rc::new(Cell::new(0));
@@ -351,6 +373,8 @@ mod tests {
                 window.touch_gestures.set_bounces(bounces);
                 Page {
                     kind: kind.clone(),
+                    rows,
+                    always_bounces,
                     first: first.clone(),
                     last: last.clone(),
                     clicks: clicks.clone(),
@@ -422,6 +446,10 @@ mod tests {
             }
             self.update(cx, |window, _| window.refresh());
             self.update(cx, |window, _| window.refresh());
+        }
+
+        fn is_pulled(&self, cx: &mut TestAppContext) -> bool {
+            self.update(cx, |window, _| window.overscroll.is_some())
         }
 
         /// The distances of a bounce, frame by frame, as `position` is drawn.
@@ -600,12 +628,57 @@ mod tests {
     }
 
     #[gpui::test]
-    fn content_that_fits_does_not_bounce(cx: &mut TestAppContext) {
-        let state = ListState::new(2, ListAlignment::Top, px(1000.));
-        let test = Test::new(Kind::List(state), true, cx);
-        test.drag(cx, 100., 200.);
-        assert_eq!(test.first.get(), px(0.));
-        test.flick(cx, 20.);
-        assert!(test.update(cx, |window, _| window.overscroll.is_none()));
+    fn content_that_fits_bounces_only_where_it_asks(cx: &mut TestAppContext) {
+        for asks in [false, true] {
+            for kind in Kind::with_rows(2) {
+                let test = Test::with_rows(kind, 2, asks, true, cx);
+                for (from, to, distance) in [(100., 200., 43.3), (200., 100., -43.3)] {
+                    test.drag(cx, from, to);
+                    let expected = if asks { distance } else { 0. };
+                    assert!((f32::from(test.first.get()) - expected).abs() < 0.5);
+                    test.touch(cx, TouchPhase::Cancelled, to, None);
+                    assert_eq!(test.is_pulled(cx), asks);
+                    if asks {
+                        let distances = test.bounce(cx, || test.first.get());
+                        assert_eq!(distances.last(), Some(&0.));
+                    }
+                }
+                test.flick(cx, 20.);
+                assert_eq!(test.is_pulled(cx), asks);
+                assert_eq!((test.clicks.get(), test.kind.offset()), (0, px(0.)));
+                if !asks {
+                    assert_eq!(test.first.get(), px(0.));
+                    continue;
+                }
+                test.bounce(cx, || test.first.get());
+
+                // At rest, a touch taps again.
+                test.touch(cx, TouchPhase::Started, 50., None);
+                test.touch(cx, TouchPhase::Ended, 50., None);
+                assert_eq!(test.clicks.get(), 1);
+            }
+        }
+    }
+
+    /// A chat that fits still follows its tail once it grows, whichever way it was pulled.
+    #[gpui::test]
+    fn a_pulled_list_that_fits_follows_its_tail(cx: &mut TestAppContext) {
+        for (from, to) in [(100., 200.), (200., 100.)] {
+            let state = ListState::new(2, ListAlignment::Bottom, px(1000.));
+            state.set_follow_mode(FollowMode::Tail);
+            let test = Test::with_rows(Kind::List(state.clone()), 2, true, true, cx);
+            let rest = test.first.get();
+            test.drag(cx, from, to);
+            assert_ne!(test.first.get(), rest);
+
+            // Eight more rows come in under the finger.
+            state.splice(2..2, 8);
+            test.update(cx, |window, _| window.refresh());
+            assert!(state.is_following_tail());
+            test.touch(cx, TouchPhase::Cancelled, to, None);
+            test.bounce(cx, || test.last.get());
+            assert_eq!(test.last.get(), px(200.));
+            assert!(state.is_following_tail());
+        }
     }
 }

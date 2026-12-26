@@ -35,6 +35,7 @@ pub fn list(
         render_item: Box::new(render_item),
         style: StyleRefinement::default(),
         sizing_behavior: ListSizingBehavior::default(),
+        always_bounces: false,
     }
 }
 
@@ -44,12 +45,21 @@ pub struct List {
     render_item: Box<RenderItemFn>,
     style: StyleRefinement,
     sizing_behavior: ListSizingBehavior,
+    always_bounces: bool,
 }
 
 impl List {
     /// Set the sizing behavior for the list.
     pub fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
         self.sizing_behavior = behavior;
+        self
+    }
+
+    /// Let touches pull the list past its ends also while its items fit, as
+    /// `alwaysBounceVertical` of `UIScrollView` does. Only where
+    /// [`GestureTuning::bounces`](crate::GestureTuning::bounces) is on.
+    pub fn always_bounce(mut self) -> Self {
+        self.always_bounces = true;
         self
     }
 }
@@ -1628,6 +1638,7 @@ impl Element for List {
         let list_state = self.state.clone();
         let height = bounds.size.height;
         let overscroll = list_state.0.borrow().overscroll.clone();
+        let always_bounces = self.always_bounces;
         let mut scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
         let scroller = ScrollerKey::new(&list_state.0);
@@ -1635,16 +1646,23 @@ impl Element for List {
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
                 let mut state = list_state.0.borrow_mut();
-                if state.scroll_max(height) > px(0.) {
+                let delta = event.delta.pixel_delta(px(20.)).y;
+                let fits = state.scroll_max(height) == px(0.);
+                // Without the heights of its items, a list seems to fit.
+                let gives = fits && always_bounces && !state.reset;
+                if !fits || gives {
                     let scroller = (scroller, hitbox_id);
                     window.offer_overscroll(event, &overscroll, bounds, scroller, current_view);
+                }
+                if gives {
+                    window.record_scroll(scroller, hitbox_id, delta, px(0.));
                 }
                 state.scroll(
                     &mut scroll_top,
                     scroller,
                     hitbox_id,
                     height,
-                    event.delta.pixel_delta(px(20.)).y,
+                    delta,
                     current_view,
                     window,
                     cx,

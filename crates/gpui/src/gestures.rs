@@ -135,7 +135,8 @@ pub struct GestureTuning {
     /// scroll momentum.
     pub min_fling_velocity: f32,
     /// Whether touches can pull vertically scrolled content past its ends, from
-    /// where it springs back. Mice, trackpads and content that fits never do.
+    /// where it springs back. Mice and trackpads never do, and content that fits
+    /// only where its element asks with `always_bounce`.
     pub bounces: bool,
 }
 

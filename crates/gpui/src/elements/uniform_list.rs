@@ -686,6 +686,13 @@ impl UniformList {
         self
     }
 
+    /// Let touches pull the list past its ends also while its items fit, see
+    /// [`List::always_bounce`](crate::List::always_bounce).
+    pub fn always_bounce(mut self) -> Self {
+        self.interactivity.always_bounces = true;
+        self
+    }
+
     /// Sets whether the list is flipped vertically, such that item 0 appears at the bottom.
     pub fn y_flipped(self, y_flipped: bool) -> Self {
         if let Some(ref scroll_handle) = self.scroll_handle {

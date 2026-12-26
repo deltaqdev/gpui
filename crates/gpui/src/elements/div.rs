@@ -1606,6 +1606,14 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Let touches pull the content past its ends also while it fits, as
+    /// `alwaysBounceVertical` of `UIScrollView` does. For an element that scrolls
+    /// vertically, where [`GestureTuning::bounces`](crate::GestureTuning::bounces) is on.
+    fn always_bounce(mut self) -> Self {
+        self.interactivity().always_bounces = true;
+        self
+    }
+
     /// Track the scroll state of this element with the given handle.
     fn track_scroll(mut self, scroll_handle: &ScrollHandle) -> Self {
         self.interactivity().tracked_scroll_handle = Some(scroll_handle.clone());
@@ -2279,6 +2287,7 @@ pub struct Interactivity {
     pub(crate) ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
     /// How far a touch pulls the content past its end.
     pub(crate) overscroll: Option<Rc<Cell<Pixels>>>,
+    pub(crate) always_bounces: bool,
     pub(crate) group: Option<SharedString>,
     /// The base style of the element, before any modifications are applied
     /// by focus, active, etc.
@@ -3573,6 +3582,7 @@ impl Interactivity {
         if let Some(scroll_offset) = self.scroll_offset.clone() {
             let ongoing_scroll = self.ongoing_scroll.clone();
             let overscroll = self.overscroll.clone();
+            let always_bounces = self.always_bounces;
             let overflow = style.overflow;
             let allow_concurrent_scroll = style.allow_concurrent_scroll;
             let restrict_scroll_to_axis = style.restrict_scroll_to_axis;
@@ -3632,8 +3642,9 @@ impl Interactivity {
                         )
                     };
                     let moved = clamp(*scroll_offset) - clamp(old_scroll_offset);
+                    let bounces = scroll_max.y > px(0.) || always_bounces;
                     if overflow.y == Overflow::Scroll
-                        && scroll_max.y > px(0.)
+                        && bounces
                         && let Some(overscroll) = &overscroll
                         && window.offer_overscroll(
                             event,
@@ -3645,7 +3656,7 @@ impl Interactivity {
                     {
                         *scroll_offset = clamp(*scroll_offset);
                     }
-                    if scroll_max != Point::default() {
+                    if scroll_max != Point::default() || always_bounces {
                         window.record_scroll(
                             scroller,
                             hitbox.id,

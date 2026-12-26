@@ -300,3 +300,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui/src/text_system.rs", "crates/gpui/src/text_system/line_layout.rs"]
 status = "tracking"
+
+[[change]]
+name = "always-bounce"
+kind = "own"
+summary = "gpui: `always_bounce` on `list`, `uniform_list` and scrolling elements lets touches pull them past their ends also while their content fits, as `alwaysBounceVertical` does on iOS. Off unless an element asks, and only where touches bounce."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui/src/elements/div.rs", "crates/gpui/src/elements/list.rs", "crates/gpui/src/elements/uniform_list.rs", "crates/gpui/src/gestures.rs", "crates/gpui/src/window/overscroll.rs"]
+status = "tracking"
