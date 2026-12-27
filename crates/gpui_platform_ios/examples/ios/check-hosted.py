@@ -1,4 +1,4 @@
-"""Drives gpui's hosted iOS example: push, touch, rotate, home and back in, go back.
+"""Drives gpui's hosted iOS example: push, touch, rotate, home and back in, go back, lay out twice at once.
 
 Build the example first, and run both from the root of the repository:
 
@@ -25,7 +25,7 @@ os.makedirs(OUT, exist_ok=True)
 APP = os.environ.get("APP", "target/gpui-ios-example/GPUIIosExample.app")
 BUNDLE = "dev.zed.gpui-ios-hosted-example"
 LOG = f"{OUT}/hosted.log"
-LINE = re.compile(r"state: (Screen \d+) (\w+) active=(\w+) size=Size \{ (\d+)\S* × (\d+)\S* \}.* taps=(\d+) ")
+LINE = re.compile(r"state: (Screen \d+|Upper|Lower) (\w+) active=(\w+) size=Size \{ (\d+)\S* × (\d+)\S* \}.* taps=(\d+) ")
 failed = []
 
 
@@ -52,6 +52,11 @@ def screens(after):
         return found
 
 
+def said(text):
+    with open(LOG, encoding="utf-8", errors="replace") as log:
+        return text in log.read()
+
+
 steps = 0
 
 
@@ -70,7 +75,25 @@ def step(name, act, holds):
     else:
         failed.append(name)
     print(("ok    " if name not in failed else "FAIL  ") + name, seen)
-    simctl("io", UDID, "screenshot", f"{OUT}/{steps:02}-{name.replace(' ', '-')}.png")
+    picture = f"{OUT}/{steps:02}-{name.replace(' ', '-')}.png"
+    simctl("io", UDID, "screenshot", picture)
+    return picture
+
+
+def lower_half(picture):
+    """The pixels of the lower surface, without the clock and the button above it."""
+    bitmap = picture.replace(".png", ".bmp")
+    subprocess.run(["sips", "-s", "format", "bmp", picture, "--out", bitmap], check=True, capture_output=True)
+    with open(bitmap, "rb") as file:
+        data = file.read()
+    os.remove(bitmap)
+    start, width, height, depth = (int.from_bytes(data[at:at + size], "little", signed=True)
+                                   for at, size in ((10, 4), (18, 4), (22, 4), (28, 2)))
+    row = (width * depth + 31) // 32 * 4
+    rows = [data[start + y * row:start + (y + 1) * row] for y in range(abs(height))]
+    # Bitmaps are stored from the bottom up, unless the height is negative.
+    rows = rows[::-1] if height > 0 else rows
+    return rows[len(rows) * 6 // 10:len(rows) * 9 // 10]
 
 
 def rotate(to):
@@ -102,7 +125,7 @@ def tap(count):
 simctl("install", UDID, APP)
 open(LOG, "w").close()
 step("launch", lambda: simctl("launch", f"--stdout={LOG}", f"--stderr={LOG}", "--terminate-running-process", UDID, BUNDLE,
-     SIMCTL_CHILD_HOSTED_EXAMPLE_LOG="1"), lambda s: live(s, "Screen 1", 0))
+     SIMCTL_CHILD_HOSTED_EXAMPLE_LOG="1", SIMCTL_CHILD_HOSTED_EXAMPLE_LAYOUT_TWICE="1"), lambda s: live(s, "Screen 1", 0))
 started = pid()
 step("push", lambda: drive("tap", "--label", "Push"), lambda s: live(s, "Screen 2", 0) and s["Screen 1"]["state"] == "Frozen")
 step("tap", tap(0), lambda s: live(s, "Screen 2", 1))
@@ -113,6 +136,12 @@ step("home and in again", away, lambda s: live(s, "Screen 2", 2))
 step("tap after home", tap(2), lambda s: live(s, "Screen 2", 3))
 step("back", lambda: drive("tap", 38, 85), lambda s: live(s, "Screen 1", 3) and "Screen 2" not in s)
 step("tap after back", tap(3), lambda s: live(s, "Screen 1", 4))
+before = step("split", lambda: drive("tap", "--label", "Split"), lambda s: live(s, "Lower", 4))
+for name, between in (("two layouts at once", "false"), ("a frame between two layouts", "true")):
+    after = step(name, lambda: drive("tap", "--label", "Native button"),
+                 lambda s: live(s, "Lower", 4) and said(f"laid out twice, frame between: {between}"))
+    if lower_half(before) != lower_half(after):
+        failed.append(f"{name}: the picture shows the first")
 if pid() != started or started is None:
     failed.append(f"the process changed: {started}, {pid()}")
 bad = [line.strip() for line in open(LOG, encoding="utf-8", errors="replace") if re.search("panicked|held up a frame", line)]

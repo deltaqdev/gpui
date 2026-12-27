@@ -333,3 +333,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui/src/app/async_context.rs"]
 status = "tracking"
+
+[[change]]
+name = "hosted-one-frame-a-layout"
+kind = "own"
+summary = "gpui_platform_ios: A hosted view that is laid out more than once in one transaction, as when the phone turns or a screen is pushed, draws once, with the final size and insets. Before, it drew each time and could keep showing the first frame."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["crates/gpui_platform_ios/examples/hosted.rs", "crates/gpui_platform_ios/examples/ios/check-hosted.py", "crates/gpui_platform_ios/src/ios/hosted.rs", "crates/gpui_platform_ios/src/ios/window.rs"]
+status = "tracking"

@@ -26,8 +26,10 @@ pub(super) struct HostedView {
     frames: OnceCell<Rc<DisplayLinkFrames>>,
     frozen: Cell<bool>,
     active: Cell<bool>,
-    /// Whether a scene was submitted since `render_now` last cleared this.
+    /// Whether a scene was submitted since the last tick or `render_now` began.
     pub(super) drew: Cell<bool>,
+    /// Whether to draw when the layer is displayed next.
+    pub(super) must_draw: Cell<bool>,
     /// The keyboard's last known frame in screen coordinates, while it is shown.
     pub(super) keyboard_frame: Cell<Option<CGRect>>,
     /// The insets of the last layout.
@@ -136,7 +138,7 @@ impl PlatformHostedSurface for IosHostedSurface {
                 HostedSurfaceState::Live => {
                     window.notify_visibility_change(WindowVisibility::Visible);
                     // Catch up on what changed while frozen before the view is shown again.
-                    window.render_now(PresentTiming::WithTransaction, false);
+                    window.draw_at_commit(hosted);
                 }
                 HostedSurfaceState::Frozen => {
                     window.notify_visibility_change(WindowVisibility::Hidden);

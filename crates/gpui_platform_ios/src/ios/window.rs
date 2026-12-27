@@ -34,7 +34,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSSet, NSValue,
 };
-use objc2_quartz_core::CAMetalLayer;
+use objc2_quartz_core::{CALayer, CAMetalLayer};
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIKeyboardFrameEndUserInfoKey,
     UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIStatusBarStyle,
@@ -166,6 +166,11 @@ define_class!(
                 let _: () = msg_send![super(self), layoutSubviews];
             }
             self.ivars().with_window(IosWindowState::handle_hosted_layout);
+        }
+
+        #[unsafe(method(displayLayer:))]
+        fn display_layer(&self, _layer: &CALayer) {
+            self.ivars().with_window(IosWindowState::display_hosted_layer);
         }
 
         #[unsafe(method(didMoveToWindow))]
@@ -640,30 +645,51 @@ impl IosWindowState {
         let changed = (self.bounds.get().size, self.scale_factor.get()) != (size, scale)
             || *hosted.insets.borrow() != insets;
         hosted.insets.replace(insets);
-        // Draw in the transaction that applies the layout, so UIKit never stretches the
-        // previous frame or shows the view before it has one.
-        if hosted.is_live() && (changed || self.force_next_frame.get()) {
+        if changed || self.force_next_frame.get() {
+            self.draw_at_commit(hosted);
+        }
+    }
+
+    /// Draws in the transaction that applies the layout, so UIKit never stretches the previous
+    /// frame or shows the view before it has one. A transaction can lay the view out more than
+    /// once, but displays its layer only after that.
+    pub(super) fn draw_at_commit(&self, hosted: &HostedView) {
+        hosted.must_draw.set(true);
+        self.view.layer().setNeedsDisplay();
+    }
+
+    fn display_hosted_layer(&self) {
+        if let Some(hosted) = self.hosted()
+            && hosted.is_live()
+            && hosted.must_draw.get()
+        {
             self.render_now(PresentTiming::WithTransaction, false);
         }
     }
 
     /// Serves a tick of a hosted window's display link.
     pub(super) fn request_hosted_frame(&self) {
-        let Some(frames) = self.hosted().and_then(HostedView::frames).cloned() else {
+        let Some(hosted) = self.hosted() else {
+            return;
+        };
+        let Some(frames) = hosted.frames().cloned() else {
             return;
         };
         frames.begin_frame();
+        let earlier_frame_waits = self.renderer.lock().presents_with_transaction();
+        hosted.drew.set(false);
         // Without a size there is nothing to present. The first layout draws instead.
         if !self.bounds.get().is_empty() {
             self.request_frame();
         }
         // The tick can come before the transaction of an earlier frame commits, so its own
         // frame still uses the transaction.
-        let mut renderer = self.renderer.lock();
-        if renderer.presents_with_transaction() {
-            renderer.set_presents_with_transaction(false);
+        if earlier_frame_waits {
+            self.renderer.lock().set_presents_with_transaction(false);
+            if hosted.drew.get() {
+                self.draw_again_at_next_tick(hosted);
+            }
         }
-        drop(renderer);
         frames.end_frame();
     }
 
@@ -672,18 +698,20 @@ impl IosWindowState {
             return false;
         };
         hosted.drew.set(false);
+        hosted.must_draw.set(false);
         if self.resize_missed.get() {
             self.deliver_resize();
         }
-        {
-            // A frame presented at once, while an earlier one waits for its transaction to
-            // commit, leaves the layer empty. So the layer stays in that mode until the next
-            // tick of the display link has drawn.
+        // A frame presented at once, while an earlier one waits for its transaction to
+        // commit, leaves the layer empty. So the layer stays in that mode until the next
+        // tick of the display link has drawn.
+        let earlier_frame_waits = {
             let mut renderer = self.renderer.lock();
-            let with_transaction =
-                timing == PresentTiming::WithTransaction || renderer.presents_with_transaction();
-            renderer.set_presents_with_transaction(with_transaction);
-        }
+            let waits = renderer.presents_with_transaction();
+            renderer
+                .set_presents_with_transaction(timing == PresentTiming::WithTransaction || waits);
+            waits
+        };
         self.request_frame_callback.with(|callback| {
             callback(RequestFrameOptions {
                 require_presentation: true,
@@ -692,15 +720,21 @@ impl IosWindowState {
             });
         });
         let drew = hosted.drew.get();
-        if drew {
+        if drew && !earlier_frame_waits {
             self.force_next_frame.set(false);
         } else {
-            self.force_next_frame.set(true);
-            if let Some(frames) = hosted.frames() {
-                frames.wake();
-            }
+            self.draw_again_at_next_tick(hosted);
         }
         drew
+    }
+
+    /// For a frame that was refused, or that the layer may never show: of two frames presented in
+    /// one transaction it keeps the first.
+    fn draw_again_at_next_tick(&self, hosted: &HostedView) {
+        self.force_next_frame.set(true);
+        if let Some(frames) = hosted.frames() {
+            frames.wake();
+        }
     }
 
     /// Draws a frame outside the frame loop, for the accessibility tree that comes with it.

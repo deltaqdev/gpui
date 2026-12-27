@@ -28,8 +28,8 @@ mod app {
     use objc2_foundation::{NSDictionary, NSObject, NSString};
     use objc2_ui_kit::{
         UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey, UIButton,
-        UIButtonType, UIControlEvents, UIControlState, UINavigationController, UIScene,
-        UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
+        UIButtonType, UIControlEvents, UIControlState, UIEdgeInsets, UINavigationController,
+        UIScene, UISceneConfiguration, UISceneConnectionOptions, UISceneDelegate, UISceneSession,
         UIUserInterfaceStyle, UIView, UIViewController, UIWindow, UIWindowScene,
         UIWindowSceneDelegate,
     };
@@ -502,6 +502,10 @@ mod app {
                     self.cover();
                     return;
                 }
+                if std::env::var_os("HOSTED_EXAMPLE_LAYOUT_TWICE").is_some() {
+                    self.lay_out_twice(!lowered);
+                    return;
+                }
                 if let Some([_, lower]) = self.ivars().children.get() {
                     lower.setOverrideUserInterfaceStyle(if lowered {
                         UIUserInterfaceStyle::Dark
@@ -573,6 +577,34 @@ mod app {
             // The layout above presented with the transaction of this turn.
             surface.control.render_now(PresentTiming::Immediate, true);
             let _ = self.ivars().cover.set((surface, host));
+        }
+
+        /// Moves the lower surface's insets away and back in one transaction, as happens on the
+        /// way when the phone turns. The picture must stay as it was, also when the application
+        /// asks for a frame in between.
+        fn lay_out_twice(&self, frame_between: bool) {
+            let Some([_, lower]) = self.ivars().children.get() else {
+                return;
+            };
+            for top in [60., 0.] {
+                lower.setAdditionalSafeAreaInsets(UIEdgeInsets {
+                    top,
+                    left: 0.,
+                    bottom: 0.,
+                    right: 0.,
+                });
+                if let Some(view) = lower.view() {
+                    view.layoutIfNeeded();
+                }
+                if let Some(surface) = lower.ivars().surface.get()
+                    && frame_between
+                    && top > 0.
+                {
+                    let timing = PresentTiming::WithTransaction;
+                    surface.control.render_now(timing, false);
+                }
+            }
+            eprintln!("hosted example: laid out twice, frame between: {frame_between}");
         }
 
         fn place(&self) {
