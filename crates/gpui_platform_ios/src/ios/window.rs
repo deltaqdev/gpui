@@ -349,7 +349,7 @@ pub(crate) struct IosWindowState {
     mouse_position: Cell<Point<Pixels>>,
     /// Current modifiers
     modifiers: Cell<Modifiers>,
-    renderer: Mutex<MetalRenderer>,
+    pub(super) renderer: Mutex<MetalRenderer>,
     /// AccessKit's adapter on a host view under the Metal view, installed by
     /// `a11y_init` (see `a11y.rs`).
     a11y: RefCell<Option<super::a11y::IosA11y>>,

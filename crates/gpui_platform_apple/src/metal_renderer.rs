@@ -375,6 +375,13 @@ impl MetalRenderer {
         }
     }
 
+    /// Lets go of all frames, so the layer shows nothing until the next one. Returns whether it
+    /// showed one.
+    #[cfg(target_os = "ios")]
+    pub fn release_frames(&mut self) -> bool {
+        self.frame_layer.as_mut().is_some_and(FrameLayer::release)
+    }
+
     fn configure_layer(
         layer: &CAMetalLayer,
         device: &ProtocolObject<dyn MTLDevice>,

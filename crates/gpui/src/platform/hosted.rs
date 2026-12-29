@@ -91,6 +91,14 @@ pub trait PlatformHostedSurface {
     /// Returns whether a frame was submitted. It is not when the target has no size yet
     /// or the application is being updated.
     fn render_now(&self, timing: PresentTiming, force: bool) -> bool;
+
+    /// Gives back the memory of the frames of a `Frozen` window, for a system that runs short.
+    ///
+    /// The window shows nothing after that, so call it only while something covers it. Going
+    /// `Live` draws again. Returns whether there were any frames to give back.
+    fn release_frames(&self) -> bool {
+        false
+    }
 }
 
 /// Returned when a platform can't open a [`WindowKind::Hosted`](crate::WindowKind::Hosted)

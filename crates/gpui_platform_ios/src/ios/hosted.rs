@@ -143,6 +143,7 @@ impl PlatformHostedSurface for IosHostedSurface {
                 HostedSurfaceState::Frozen => {
                     window.notify_visibility_change(WindowVisibility::Hidden);
                     window.cancel_touches_when_covered();
+                    window.renderer.lock().rest();
                 }
             }
         });
@@ -159,6 +160,11 @@ impl PlatformHostedSurface for IosHostedSurface {
     /// Every frame is part of the transaction under way, so the timing makes no difference.
     fn render_now(&self, _timing: PresentTiming, force: bool) -> bool {
         self.with(|window, _| window.render_now(force))
+            .unwrap_or(false)
+    }
+
+    fn release_frames(&self) -> bool {
+        self.with(|window, hosted| !hosted.is_live() && window.renderer.lock().release_frames())
             .unwrap_or(false)
     }
 }

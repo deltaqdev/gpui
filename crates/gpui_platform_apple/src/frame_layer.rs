@@ -166,6 +166,19 @@ impl FrameLayer {
         }
     }
 
+    /// Lets go of every frame, also of the one it shows. Returns whether it showed one.
+    pub(crate) fn release(&mut self) -> bool {
+        self.frames.clear();
+        // SAFETY: only asks whether there are any.
+        let showed_one = unsafe { self.layer.contents() }.is_some();
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        // SAFETY: a layer may have no contents.
+        unsafe { self.layer.setContents(None) };
+        CATransaction::commit();
+        showed_one
+    }
+
     fn new_frame(&self) -> Result<Frame> {
         let (width, height) = (self.size.width.0, self.size.height.0);
         ensure!(width > 0 && height > 0, "a frame of {width} x {height}");
@@ -287,6 +300,24 @@ mod tests {
         frame_layer.rest();
         assert_eq!(frame_layer.frames.len(), IDLE_FRAMES);
         assert!(frame_layer.frames[IDLE_FRAMES - 1].surface == last);
+    }
+
+    #[test]
+    fn a_released_layer_holds_nothing_until_it_shows_the_next_frame() {
+        let Some(mut frame_layer) = frame_layer() else {
+            return;
+        };
+        assert!(!frame_layer.release());
+        show_next(&mut frame_layer);
+        // A covered layer that got another size holds only the frame it shows.
+        frame_layer.set_size(size(DevicePixels(20), DevicePixels(30)));
+        assert!(frame_layer.release());
+        // SAFETY: only asks whether there are any.
+        let has_contents = |layer: &CALayer| unsafe { layer.contents() }.is_some();
+        assert!(!has_contents(frame_layer.layer()) && frame_layer.frames.is_empty());
+        assert!(!frame_layer.release());
+        show_next(&mut frame_layer);
+        assert!(has_contents(frame_layer.layer()));
     }
 
     #[test]
