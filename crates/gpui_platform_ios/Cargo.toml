@@ -27,6 +27,12 @@ path = "examples/hosted.rs"
 test = false
 bench = false
 
+[[example]]
+name = "selectable_text"
+path = "examples/selectable_text.rs"
+test = false
+bench = false
+
 [[test]]
 name = "text_input"
 path = "tests/text_input.rs"

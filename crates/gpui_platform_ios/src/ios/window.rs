@@ -12,16 +12,17 @@
 use super::events::*;
 use super::hosted::{self, HostedView, IosHostedSurface};
 use super::text_input::TextInputView;
+use super::text_selection::TextSelectionView;
 use super::{CallbackSlot, IosDisplay, platform::IosPlatformState};
 use crate::active_touches::ActiveTouches;
 use gpui::{
     AnyWindowHandle, BackGestureEvent, BackGesturePhase, Bounds, Capslock, Corners, DevicePixels,
     DispatchEventResult, DisplayId, Edges, GpuSpecs, Modifiers, Pixels, PlatformAtlas,
-    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration, TextInputStateChange,
-    TouchEvent, TouchId, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowInsets, WindowKind, WindowParams, WindowVisibility,
-    hosted::PlatformHostedSurface, px, size,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformSelectableText, PlatformWindow,
+    Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration,
+    TextInputStateChange, TouchEvent, TouchId, TouchPhase, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets, WindowKind,
+    WindowParams, WindowVisibility, hosted::PlatformHostedSurface, px, size,
 };
 use gpui_platform_apple::{main_thread_marker, metal_renderer::MetalRenderer};
 use objc2::rc::Retained;
@@ -303,6 +304,8 @@ pub(crate) struct IosWindowState {
     view: Retained<MetalView>,
     /// The hidden text input view for keyboard input
     text_input_view: Retained<TextInputView>,
+    /// Selects text that is only read. Made once a frame has such text.
+    text_selection_view: RefCell<Option<Retained<TextSelectionView>>>,
     /// Current bounds in pixels
     bounds: Cell<Bounds<Pixels>>,
     /// Scale factor
@@ -534,6 +537,7 @@ impl IosWindow {
             }),
             view,
             text_input_view,
+            text_selection_view: RefCell::new(None),
             scale_factor: Cell::new(screen.scale()),
             input_handler: CallbackSlot::default(),
             request_frame_callback: CallbackSlot::default(),
@@ -690,6 +694,7 @@ impl IosWindowState {
                 ..Default::default()
             });
         });
+        self.follow_text_selection();
         let drew = hosted.drew.get();
         if drew {
             self.force_next_frame.set(false);
@@ -1001,6 +1006,15 @@ impl IosWindowState {
                 ..Default::default()
             });
         });
+        self.follow_text_selection();
+    }
+
+    /// Moves the selection with its text, in the transaction that shows the frame just drawn.
+    fn follow_text_selection(&self) {
+        let view = self.text_selection_view.borrow().clone();
+        if let Some(view) = view {
+            view.follow_text();
+        }
     }
 
     /// Query the safe area insets from the UIView.
@@ -1234,6 +1248,10 @@ impl Drop for IosWindow {
         *self.view.ivars().0.borrow_mut() = Weak::new();
         self.text_input_view.set_window(Weak::new());
         self.text_input_view.removeFromSuperview();
+        if let Some(view) = self.text_selection_view.take() {
+            view.set_text(None);
+            view.removeFromSuperview();
+        }
         if let ViewOwner::Embedder(hosted) = &self.owner {
             hosted.stop();
             self.view.removeFromSuperview();
@@ -1328,6 +1346,17 @@ impl PlatformWindow for IosWindow {
         let handler = self.input_handler.take();
         self.text_input_view.refresh_keyboard();
         handler
+    }
+
+    fn set_selectable_text(&self, text: Option<PlatformSelectableText>) {
+        let mut view = self.text_selection_view.borrow_mut();
+        if view.is_none() && text.is_some() {
+            let main_thread = main_thread_marker().expect("UIKit requires the main thread");
+            *view = Some(TextSelectionView::new(&self.view, main_thread));
+        }
+        if let Some(view) = &*view {
+            view.set_text(text);
+        }
     }
 
     fn prompt(

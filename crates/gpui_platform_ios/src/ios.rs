@@ -7,6 +7,7 @@ mod events;
 mod hosted;
 mod platform;
 mod text_input;
+mod text_selection;
 mod window;
 
 use std::cell::{Cell, RefCell};

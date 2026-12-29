@@ -16,11 +16,12 @@ use crate::{
     KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
     Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
     MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
-    PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams,
-    RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
-    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
-    SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
+    PlatformInput, PlatformInputHandler, PlatformSelectableText, PlatformWindow, Point,
+    PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams,
+    RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
+    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, SelectableText,
+    SelectableTextArea, Shadow, SharedString, Size, SpriteAnimation, SpriteAnimationId,
+    StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
     SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
     Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
@@ -1063,6 +1064,7 @@ pub(crate) struct Frame {
     pub(crate) window_control_hitboxes: Vec<(WindowControlArea, Hitbox)>,
     pub(crate) deferred_draws: Vec<DeferredDraw>,
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
+    pub(crate) selectable_texts: Vec<PlatformSelectableText>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
     pub(crate) painted_images: Vec<RenderImageParams>,
@@ -1094,6 +1096,7 @@ pub(crate) struct PaintIndex {
     debug_bounds_index: usize,
     mouse_listeners_index: usize,
     input_handlers_index: usize,
+    selectable_texts_index: usize,
     cursor_styles_index: usize,
     accessed_element_states_index: usize,
     tab_handle_index: usize,
@@ -1121,6 +1124,7 @@ impl Frame {
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
             input_handlers: Vec::new(),
+            selectable_texts: Vec::new(),
             tooltip_requests: Vec::new(),
             cursor_styles: Vec::new(),
             painted_images: Vec::new(),
@@ -1146,6 +1150,7 @@ impl Frame {
         self.dispatch_tree.clear();
         self.scene.clear();
         self.input_handlers.clear();
+        self.selectable_texts.clear();
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
         self.painted_images.clear();
@@ -4340,6 +4345,10 @@ impl Window {
             None
         };
         self.apply_text_input_configuration(cx);
+        let selectable_text = self.next_frame.selectable_texts.last().cloned();
+        if selectable_text.is_some() || !self.rendered_frame.selectable_texts.is_empty() {
+            self.platform_window.set_selectable_text(selectable_text);
+        }
         let previous = mem::replace(&mut self.focused_text_input, focused_text_input);
         if previous.is_some() != focused_text_input.is_some() {
             self.platform_window
@@ -4922,6 +4931,7 @@ impl Window {
             debug_bounds_index: self.next_frame.debug_bounds_records.len(),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
             input_handlers_index: self.next_frame.input_handlers.len(),
+            selectable_texts_index: self.next_frame.selectable_texts.len(),
             cursor_styles_index: self.next_frame.cursor_styles.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
@@ -4950,6 +4960,10 @@ impl Window {
                 [range.start.input_handlers_index..range.end.input_handlers_index]
                 .iter_mut()
                 .map(|handler| handler.take()),
+        );
+        self.next_frame.selectable_texts.extend_from_slice(
+            &self.rendered_frame.selectable_texts
+                [range.start.selectable_texts_index..range.end.selectable_texts_index],
         );
         self.next_frame.mouse_listeners.extend(
             self.rendered_frame.mouse_listeners
@@ -6461,6 +6475,25 @@ impl Window {
                 PlatformInputHandler::new(cx, Box::new(input_handler)).with_focus(focus_handle.id),
             ));
         }
+    }
+
+    /// Lets the platform select `text` with its own handles, loupe and menu, until a frame is
+    /// painted without it. The last one painted wins. Only iOS does so today.
+    ///
+    /// Repaint after the text, its place or its selection changed, so the platform follows.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn select_text(
+        &mut self,
+        area: SelectableTextArea,
+        text: Rc<dyn SelectableText>,
+        cx: &App,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let cx = self.to_async(cx);
+        self.next_frame
+            .selectable_texts
+            .push(PlatformSelectableText::new(area, text, cx));
     }
 
     /// Notifies native text services that the focused component's text changed.

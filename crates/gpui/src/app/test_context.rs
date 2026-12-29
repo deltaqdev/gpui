@@ -1064,6 +1064,11 @@ impl VisualTestContext {
         self.update(|window, _| window.rendered_frame.debug_bounds.get(selector).copied())
     }
 
+    /// The text the last frame lets the platform select, to be read as the platform reads it.
+    pub fn selectable_text(&mut self) -> Option<crate::PlatformSelectableText> {
+        self.update(|window, _| window.rendered_frame.selectable_texts.last().cloned())
+    }
+
     /// Simulates a screen reader connecting to this window.
     pub fn simulate_accessibility_activation(&mut self) {
         self.test_window(self.window)

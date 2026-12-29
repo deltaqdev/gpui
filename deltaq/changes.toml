@@ -344,3 +344,14 @@ head_sha = ""
 ported_from = []
 files = ["crates/gpui_platform_ios/examples/hosted.rs", "crates/gpui_platform_ios/examples/ios/check-hosted.py", "crates/gpui_platform_ios/src/ios/hosted.rs", "crates/gpui_platform_ios/src/ios/window.rs"]
 status = "tracking"
+
+[[change]]
+name = "native-text-selection"
+kind = "own"
+summary = "gpui, gpui_platform_ios: `Window::select_text` lets the platform select text that nobody edits, with its own handles, loupe, highlight and edit menu. An element answers for its text through `SelectableText`: what is under a point, where a place is drawn, what a range copies as. The selection can span blocks and reach past what is drawn, and stays while it scrolls. Off until an element asks. Only iOS does it; the other backends ignore the call."
+fork_pr = 0
+upstream_pr = 0
+head_sha = ""
+ported_from = []
+files = ["Cargo.toml", "crates/gpui/src/app/test_context.rs", "crates/gpui/src/gpui.rs", "crates/gpui/src/platform.rs", "crates/gpui/src/selectable_text.rs", "crates/gpui/src/window.rs", "crates/gpui_platform_ios/Cargo.toml", "crates/gpui_platform_ios/examples/selectable_text.rs", "crates/gpui_platform_ios/src/ios.rs", "crates/gpui_platform_ios/src/ios/text_selection.rs", "crates/gpui_platform_ios/src/ios/window.rs"]
+status = "tracking"
