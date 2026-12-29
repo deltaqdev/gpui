@@ -1613,6 +1613,8 @@ pub struct Window {
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
+    /// See [`RequestFrameOptions::shows_at`], for the frame under way.
+    frame_shows_at: Cell<Option<Instant>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -2385,11 +2387,13 @@ impl Window {
                 if has_next_frame_callbacks {
                     handle
                         .update(&mut cx, |_, window, cx| {
+                            window.frame_shows_at.set(request_frame_options.shows_at);
                             // Taken only once the update runs: it fails while the application
                             // is already borrowed, and the next frame then runs them.
                             for callback in window.next_frame_callbacks.take() {
                                 callback(window, cx);
                             }
+                            window.frame_shows_at.set(None);
                         })
                         .with_context(|| {
                             format!(
@@ -2829,6 +2833,7 @@ impl Window {
             hovered,
             needs_present,
             scene_animation_interval,
+            frame_shows_at: Cell::new(None),
             input_rate_tracker,
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
@@ -7104,9 +7109,14 @@ impl Window {
         }));
     }
 
+    /// The time for which a frame's motion is computed.
+    fn frame_time(&self) -> Instant {
+        self.frame_shows_at.get().unwrap_or_else(Instant::now)
+    }
+
     fn schedule_touch_momentum_tick(&mut self) {
         self.on_next_frame(|window, cx| {
-            window.tick_touch_momentum(Instant::now(), cx);
+            window.tick_touch_momentum(window.frame_time(), cx);
             if window.touch_gestures.has_momentum() {
                 window.schedule_touch_momentum_tick();
             }
@@ -11331,6 +11341,62 @@ mod tests {
             touch(cx, TouchPhase::Ended, 150., None);
             assert_eq!(clicks.get(), 2, "list: {with_list}");
         }
+    }
+
+    #[gpui::test]
+    fn a_fling_is_where_it_belongs_when_its_frame_is_shown(cx: &mut TestAppContext) {
+        let state = ListState::new(100, ListAlignment::Top, px(1000.));
+        let window = cx.open_window(size(px(200.), px(300.)), {
+            let state = state.clone();
+            move |_, _| FlingPage {
+                list: Some(state),
+                clicks: Rc::default(),
+            }
+        });
+        let released = Instant::now();
+        for n in 0..=6 {
+            let phase = match n {
+                0 => TouchPhase::Started,
+                6 => TouchPhase::Ended,
+                _ => TouchPhase::Moved,
+            };
+            cx.update_window(window.into(), |_, window, cx| {
+                let event = TouchEvent {
+                    id: TouchId(1),
+                    phase,
+                    position: point(px(100.), px(250. - 20. * n as f32)),
+                    predicted_position: None,
+                    force: None,
+                    timestamp: Some(released - Duration::from_millis(60 - 10 * n)),
+                };
+                window.dispatch_event(event.to_platform_input(), cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        }
+        cx.update_window(window.into(), |_, window, _| {
+            assert!(window.touch_gestures.has_momentum());
+        })
+        .unwrap();
+        let platform_window = cx.test_window(window.into());
+        let mut moved = |shows_after: u64| {
+            let scrolled = |cx: &mut TestAppContext| {
+                let top = state.logical_scroll_top();
+                cx.run_until_parked();
+                px(100.) * top.item_ix as f32 + top.offset_in_item
+            };
+            let before = scrolled(cx);
+            platform_window.simulate_frame_request(RequestFrameOptions {
+                shows_at: Some(released + Duration::from_millis(shows_after)),
+                ..Default::default()
+            });
+            scrolled(cx) - before
+        };
+        moved(200);
+        // Both frames are computed at almost the same time, and shown 100 ms apart.
+        assert_eq!(moved(200), px(0.));
+        let distance = moved(300);
+        assert!(distance > px(50.), "moved by {distance}");
     }
 
     #[gpui::test]

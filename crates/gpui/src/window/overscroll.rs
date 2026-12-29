@@ -254,7 +254,7 @@ impl Window {
         if !std::mem::replace(&mut self.overscroll_tick_scheduled, true) {
             self.on_next_frame(|window, cx| {
                 window.overscroll_tick_scheduled = false;
-                window.tick_overscroll(Instant::now(), cx);
+                window.tick_overscroll(window.frame_time(), cx);
             });
         }
     }

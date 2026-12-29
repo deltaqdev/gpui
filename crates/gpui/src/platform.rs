@@ -1120,6 +1120,10 @@ pub struct RequestFrameOptions {
     pub signal_at: Option<Instant>,
     /// Distinguishes native callbacks from local scheduling requests.
     pub signal_source: FrameRequestSource,
+    /// When the screen is refreshed with this frame, if the platform knows. The main thread gets to
+    /// a frame a little sooner or later each time, but the screen is refreshed evenly, so motion
+    /// that is computed for this time is even too.
+    pub shows_at: Option<Instant>,
 }
 
 /// Preserves the first platform frame request time across coalesced notifications.

@@ -52,6 +52,7 @@ use std::{
     ptr::NonNull,
     rc::{Rc, Weak},
     sync::Arc,
+    time::Instant,
 };
 
 const KEYBOARD_DISMISS_DISTANCE: Pixels = px(24.);
@@ -665,7 +666,7 @@ impl IosWindowState {
         frames.begin_frame();
         // Without a size there is nothing to present. The first layout draws instead.
         if !self.bounds.get().is_empty() {
-            self.request_frame();
+            self.request_frame(frames.next_refresh());
         }
         if frames.end_frame() {
             self.renderer.lock().rest();
@@ -988,7 +989,7 @@ impl IosWindowState {
         }
     }
 
-    pub(super) fn request_frame(&self) {
+    pub(super) fn request_frame(&self, shows_at: Option<Instant>) {
         if self.resize_missed.get() {
             self.deliver_resize();
         }
@@ -996,6 +997,7 @@ impl IosWindowState {
             let force_render = self.force_next_frame.replace(false);
             callback(RequestFrameOptions {
                 force_render,
+                shows_at,
                 ..Default::default()
             });
         });

@@ -5,8 +5,13 @@ use objc2::{
     sel,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSRunLoop, NSRunLoopCommonModes};
+use objc2_quartz_core::CACurrentMediaTime;
 pub use objc2_quartz_core::CADisplayLink;
 use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
+
+/// A link that has just been resumed can name a refresh of another time.
+const LONGEST_REFRESH: Duration = Duration::from_millis(100);
 
 struct DisplayLinkTargetIvars {
     callback: Box<dyn Fn()>,
@@ -137,6 +142,13 @@ impl DisplayLink {
         self.link.isPaused()
     }
 
+    /// When the refresh is that a tick's frame is for. Only a tick has one.
+    fn next_refresh(&self) -> Option<Instant> {
+        let wait = self.link.targetTimestamp() - CACurrentMediaTime();
+        let wait = Duration::try_from_secs_f64(wait).ok()?;
+        (wait < LONGEST_REFRESH).then(|| Instant::now() + wait)
+    }
+
     pub fn invalidate(&self) {
         if !self.invalidated.replace(true) {
             self.link.invalidate();
@@ -245,6 +257,11 @@ impl DisplayLinkFrames {
         if self.demand.wake() {
             self.link.borrow().set_paused(false);
         }
+    }
+
+    /// See [`DisplayLink::next_refresh`].
+    pub fn next_refresh(&self) -> Option<Instant> {
+        self.link.borrow().next_refresh()
     }
 
     pub fn has_pending_wake(&self) -> bool {
