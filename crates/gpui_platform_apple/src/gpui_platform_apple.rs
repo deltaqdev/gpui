@@ -7,6 +7,8 @@
 
 mod dispatcher;
 pub mod display_link;
+#[cfg(any(target_os = "ios", all(test, target_os = "macos")))]
+mod frame_layer;
 pub mod keychain;
 mod metal_atlas;
 pub mod metal_renderer;
@@ -20,6 +22,8 @@ mod text_system;
 use objc2::MainThreadMarker;
 
 pub use dispatcher::{AppleActivity, AppleDispatcher};
+#[cfg(target_os = "ios")]
+pub use frame_layer::frames_shown;
 #[cfg(feature = "font-kit")]
 pub use text_system::AppleTextSystem;
 

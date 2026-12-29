@@ -1,3 +1,5 @@
+#[cfg(target_os = "ios")]
+use crate::frame_layer::FrameLayer;
 use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
@@ -32,6 +34,8 @@ use objc2_metal::{
 };
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
 use objc2_metal::{MTLBlitCommandEncoder, MTLOrigin, MTLRegion, MTLSize};
+#[cfg(target_os = "ios")]
+use objc2_quartz_core::CALayer;
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use parking_lot::Mutex;
 
@@ -286,6 +290,9 @@ impl PipelineStates {
 pub struct MetalRenderer {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     layer: Option<Retained<CAMetalLayer>>,
+    /// In place of `layer`.
+    #[cfg(target_os = "ios")]
+    frame_layer: Option<FrameLayer>,
     is_apple_gpu: bool,
     is_unified_memory: bool,
     presents_with_transaction: bool,
@@ -341,6 +348,31 @@ impl MetalRenderer {
         let layer = layer.retain();
         Self::configure_layer(&layer, &device, transparent, false);
         Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool)
+    }
+
+    /// Creates a renderer that shows frames of its own as the contents of `layer`, which belongs to
+    /// a view. The renderer retains the layer. Every frame is part of a Core Animation transaction,
+    /// so it appears together with what UIKit changes.
+    #[cfg(target_os = "ios")]
+    pub fn for_layer(
+        instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
+        layer: &CALayer,
+        transparent: bool,
+    ) -> Result<Self> {
+        let device = Self::create_device()?;
+        layer.setOpaque(!transparent);
+        let frame_layer = FrameLayer::new(layer.retain(), device.clone());
+        let mut this = Self::new_internal(device, None, !transparent, instance_buffer_pool)?;
+        this.frame_layer = Some(frame_layer);
+        Ok(this)
+    }
+
+    /// Lets go of the frames that only a busy screen needs.
+    #[cfg(target_os = "ios")]
+    pub fn rest(&mut self) {
+        if let Some(frame_layer) = &mut self.frame_layer {
+            frame_layer.rest();
+        }
     }
 
     fn configure_layer(
@@ -471,6 +503,8 @@ impl MetalRenderer {
         Ok(Self {
             device,
             layer,
+            #[cfg(target_os = "ios")]
+            frame_layer: None,
             presents_with_transaction: false,
             is_apple_gpu,
             is_unified_memory,
@@ -525,6 +559,10 @@ impl MetalRenderer {
     }
 
     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
+        #[cfg(target_os = "ios")]
+        if let Some(frame_layer) = &mut self.frame_layer {
+            frame_layer.set_size(size);
+        }
         if let Some(layer) = &self.layer {
             layer.setDrawableSize(CGSize::new(size.width.0 as f64, size.height.0 as f64));
         }
@@ -532,8 +570,17 @@ impl MetalRenderer {
 
     pub fn update_transparency(&mut self, transparent: bool) {
         self.opaque = !transparent;
+        self.update_layer_opacity();
+    }
+
+    fn update_layer_opacity(&self) {
+        let opaque = self.opaque && !self.shows_native_views;
         if let Some(layer) = &self.layer {
-            layer.setOpaque(self.opaque && !self.shows_native_views);
+            layer.setOpaque(opaque);
+        }
+        #[cfg(target_os = "ios")]
+        if let Some(frame_layer) = &self.frame_layer {
+            frame_layer.layer().setOpaque(opaque);
         }
     }
 
@@ -541,23 +588,34 @@ impl MetalRenderer {
         // nothing to do
     }
 
-    pub fn draw(&mut self, scene: &Scene) {
+    /// Whether to draw again at the next refresh, as the system had no room for the scene.
+    pub fn draw(&mut self, scene: &Scene) -> bool {
+        // Native views sit beneath the layer, so it can only be opaque, and
+        // eligible for direct-to-display presentation, while none are showing.
+        let shows_native_views = !scene.native_views.is_empty();
+        if shows_native_views != self.shows_native_views {
+            self.shows_native_views = shows_native_views;
+            self.update_layer_opacity();
+        }
+        #[cfg(target_os = "ios")]
+        if self.frame_layer.is_some() {
+            return match self.draw_own_frame(scene) {
+                Ok(is_shown) => !is_shown,
+                Err(error) => {
+                    log::error!("failed to render: {error:#}");
+                    false
+                }
+            };
+        }
         let layer = match &self.layer {
             Some(l) => l.clone(),
             None => {
                 log::error!(
                     "draw() called on headless renderer - use render_scene_to_image() instead"
                 );
-                return;
+                return false;
             }
         };
-        // Native views sit beneath the layer, so it can only be opaque, and
-        // eligible for direct-to-display presentation, while none are showing.
-        let shows_native_views = !scene.native_views.is_empty();
-        if shows_native_views != self.shows_native_views {
-            self.shows_native_views = shows_native_views;
-            layer.setOpaque(self.opaque && !shows_native_views);
-        }
         let waited = Instant::now();
         let drawable = layer.nextDrawable();
         self.warn_after_long_wait("nextDrawable", waited);
@@ -566,7 +624,7 @@ impl MetalRenderer {
                 "failed to retrieve next drawable, drawable size: {:?}",
                 layer.drawableSize()
             );
-            return;
+            return false;
         };
         // The drawable was sized when the layer handed it out, which can be
         // before a resize the layer has since taken.
@@ -580,7 +638,7 @@ impl MetalRenderer {
             Ok(command_buffer) => command_buffer,
             Err(error) => {
                 log::error!("failed to render: {error:#}");
-                return;
+                return false;
             }
         };
 
@@ -594,6 +652,25 @@ impl MetalRenderer {
             command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
             command_buffer.commit();
         }
+        false
+    }
+
+    /// Whether the scene is shown. It is not while iOS holds every frame.
+    #[cfg(target_os = "ios")]
+    fn draw_own_frame(&mut self, scene: &Scene) -> Result<bool> {
+        let frame_layer = self.frame_layer.as_mut().context("a layer of its own")?;
+        let size = frame_layer.size();
+        let Some(frame) = frame_layer.take()? else {
+            return Ok(false);
+        };
+        let command_buffer = self.render_frame(scene, frame.texture(), size)?;
+        let waited = Instant::now();
+        frame.draw(&command_buffer);
+        self.warn_after_long_wait("drawing", waited);
+        if let Some(frame_layer) = &mut self.frame_layer {
+            frame_layer.show(frame);
+        }
+        Ok(true)
     }
 
     /// Names the call that held up the main thread, which otherwise looks like a slow frame.

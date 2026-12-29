@@ -14,6 +14,8 @@ mod a11y_lift;
 mod active_touches;
 
 #[cfg(target_os = "ios")]
+pub use gpui_platform_apple::frames_shown;
+#[cfg(target_os = "ios")]
 pub use ios::{IosPlatform, current_platform};
 
 /// The foreground color used by the iOS status bar.

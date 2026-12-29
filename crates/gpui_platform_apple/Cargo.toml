@@ -78,6 +78,11 @@ pathfinder_geometry = { workspace = true, optional = true }
 smallvec.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "libc", "objc2", "objc2-core-foundation"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["objc2-io-surface"] }
+objc2-quartz-core = { workspace = true, features = ["CATransaction"] }
+
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.build-dependencies]
 cbindgen.workspace = true
 serde_json.workspace = true
@@ -85,3 +90,6 @@ serde_json.workspace = true
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
 gpui = { path = "../../crates/gpui", default-features = false , package = "gpui", features = ["test-support"] }
 objc2-core-video = { workspace = true, features = ["CVBase"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "libc", "objc2", "objc2-core-foundation"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["objc2-io-surface"] }
+objc2-quartz-core = { workspace = true, features = ["CATransaction"] }

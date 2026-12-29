@@ -7,7 +7,7 @@
 //! - Safe area insets for notch/home indicator
 //!
 //! The window is backed by a UIWindow containing a UIViewController
-//! whose view hosts a CAMetalLayer.
+//! whose view's layer shows the frames.
 
 use super::events::*;
 use super::hosted::{self, HostedView, IosHostedSurface};
@@ -21,20 +21,17 @@ use gpui::{
     PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration, TextInputStateChange,
     TouchEvent, TouchId, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControlArea, WindowInsets, WindowKind, WindowParams, WindowVisibility,
-    hosted::{PlatformHostedSurface, PresentTiming},
-    px, size,
+    hosted::PlatformHostedSurface, px, size,
 };
 use gpui_platform_apple::{main_thread_marker, metal_renderer::MetalRenderer};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
-use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
-};
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSArray, NSNotification, NSNotificationCenter, NSObjectProtocol, NSSet, NSValue,
 };
-use objc2_quartz_core::{CALayer, CAMetalLayer};
+use objc2_quartz_core::CALayer;
 use objc2_ui_kit::{
     NSValueUIGeometryExtensions, UIKeyboardFrameEndUserInfoKey,
     UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIStatusBarStyle,
@@ -154,11 +151,6 @@ define_class!(
     unsafe impl NSObjectProtocol for MetalView {}
 
     impl MetalView {
-        #[unsafe(method(layerClass))]
-        fn layer_class() -> &'static AnyClass {
-            CAMetalLayer::class()
-        }
-
         // `ViewController` reports layout for windows that own their view controller.
         #[unsafe(method(layoutSubviews))]
         fn layout_subviews(&self) {
@@ -474,13 +466,8 @@ impl IosWindow {
 
         let layer = view.layer();
         layer.setContentsScale(scale);
-        let mut renderer = MetalRenderer::from_layer(
-            platform.renderer_context.clone(),
-            layer
-                .downcast_ref::<CAMetalLayer>()
-                .ok_or_else(|| anyhow::anyhow!("UIKit view must have a CAMetalLayer"))?,
-            false,
-        )?;
+        let mut renderer =
+            MetalRenderer::for_layer(platform.renderer_context.clone(), &layer, false)?;
         let pixel_w = (frame.size.width * scale) as i32;
         let pixel_h = (frame.size.height * scale) as i32;
         renderer.update_drawable_size(size(DevicePixels(pixel_w), DevicePixels(pixel_h)));
@@ -663,7 +650,7 @@ impl IosWindowState {
             && hosted.is_live()
             && hosted.must_draw.get()
         {
-            self.render_now(PresentTiming::WithTransaction, false);
+            self.render_now(false);
         }
     }
 
@@ -676,24 +663,17 @@ impl IosWindowState {
             return;
         };
         frames.begin_frame();
-        let earlier_frame_waits = self.renderer.lock().presents_with_transaction();
-        hosted.drew.set(false);
         // Without a size there is nothing to present. The first layout draws instead.
         if !self.bounds.get().is_empty() {
             self.request_frame();
         }
-        // The tick can come before the transaction of an earlier frame commits, so its own
-        // frame still uses the transaction.
-        if earlier_frame_waits {
-            self.renderer.lock().set_presents_with_transaction(false);
-            if hosted.drew.get() {
-                self.draw_again_at_next_tick(hosted);
-            }
+        if frames.end_frame() {
+            self.renderer.lock().rest();
         }
-        frames.end_frame();
     }
 
-    pub(super) fn render_now(&self, timing: PresentTiming, force: bool) -> bool {
+    /// Draws outside the frame loop. Like every frame it appears with the transaction under way.
+    pub(super) fn render_now(&self, force: bool) -> bool {
         let Some(hosted) = self.hosted() else {
             return false;
         };
@@ -702,16 +682,6 @@ impl IosWindowState {
         if self.resize_missed.get() {
             self.deliver_resize();
         }
-        // A frame presented at once, while an earlier one waits for its transaction to
-        // commit, leaves the layer empty. So the layer stays in that mode until the next
-        // tick of the display link has drawn.
-        let earlier_frame_waits = {
-            let mut renderer = self.renderer.lock();
-            let waits = renderer.presents_with_transaction();
-            renderer
-                .set_presents_with_transaction(timing == PresentTiming::WithTransaction || waits);
-            waits
-        };
         self.request_frame_callback.with(|callback| {
             callback(RequestFrameOptions {
                 require_presentation: true,
@@ -720,19 +690,18 @@ impl IosWindowState {
             });
         });
         let drew = hosted.drew.get();
-        if drew && !earlier_frame_waits {
+        if drew {
             self.force_next_frame.set(false);
         } else {
-            self.draw_again_at_next_tick(hosted);
+            self.draw_again_at_next_tick();
         }
         drew
     }
 
-    /// For a frame that was refused, or that the layer may never show: of two frames presented in
-    /// one transaction it keeps the first.
-    fn draw_again_at_next_tick(&self, hosted: &HostedView) {
+    /// For a frame that was refused, or that iOS had no room for.
+    fn draw_again_at_next_tick(&self) {
         self.force_next_frame.set(true);
-        if let Some(frames) = hosted.frames() {
+        if let Some(frames) = self.hosted().and_then(HostedView::frames) {
             frames.wake();
         }
     }
@@ -830,7 +799,7 @@ impl IosWindowState {
         }
         self.force_next_frame.set(true);
         if !hosted.is_live() {
-            self.render_now(PresentTiming::Immediate, true);
+            self.render_now(true);
         } else if let Some(frames) = hosted.frames() {
             frames.wake();
         }
@@ -1506,7 +1475,13 @@ impl PlatformWindow for IosWindow {
                 frames.did_present();
             }
         }
-        self.renderer.lock().draw(scene);
+        let draws_again = self.renderer.lock().draw(scene);
+        if draws_again {
+            if let Some(hosted) = self.hosted() {
+                hosted.drew.set(false);
+            }
+            self.draw_again_at_next_tick();
+        }
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

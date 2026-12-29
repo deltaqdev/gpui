@@ -26,7 +26,7 @@ pub(super) struct HostedView {
     frames: OnceCell<Rc<DisplayLinkFrames>>,
     frozen: Cell<bool>,
     active: Cell<bool>,
-    /// Whether a scene was submitted since the last tick or `render_now` began.
+    /// Whether a scene was submitted since the last `render_now` began.
     pub(super) drew: Cell<bool>,
     /// Whether to draw when the layer is displayed next.
     pub(super) must_draw: Cell<bool>,
@@ -156,8 +156,9 @@ impl PlatformHostedSurface for IosHostedSurface {
         });
     }
 
-    fn render_now(&self, timing: PresentTiming, force: bool) -> bool {
-        self.with(|window, _| window.render_now(timing, force))
+    /// Every frame is part of the transaction under way, so the timing makes no difference.
+    fn render_now(&self, _timing: PresentTiming, force: bool) -> bool {
+        self.with(|window, _| window.render_now(force))
             .unwrap_or(false)
     }
 }
