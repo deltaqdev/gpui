@@ -27,9 +27,11 @@ const EDGE: f64 = 60.;
 const EDGE_SPEED: f64 = 900.;
 /// The longest step of one scroll, for a tick that comes late.
 const LONGEST_TICK: f64 = 0.05;
-/// How long the text rests before the menu that a scroll hid comes back.
+/// How long the text rests before a menu that UIKit has not shown comes.
 const MENU_REST: f64 = 0.3;
 
+/// How far a finger that holds a word may tremble before it selects on, in points.
+const RESTING_FINGER: f64 = 10.;
 /// How long after a double tap another tap still makes it a triple one.
 const TRIPLE_TAP_WAIT: Duration = Duration::from_millis(400);
 
@@ -140,6 +142,8 @@ struct SelectionDrag {
     reach: CGPoint,
     /// The end that stays.
     anchor: Option<TextPlace>,
+    /// Where a finger came down on the text itself, and on what, until it leaves there.
+    held: Option<(CGPoint, TextPlace)>,
     /// When the text last scrolled under it, while it is near an edge.
     scrolled_at: Option<Instant>,
     /// Whether the text scrolled since the finger moved. UIKit's own range is an old one then.
@@ -152,8 +156,10 @@ pub(super) struct TextSelectionIvars {
     edge_scroll: RefCell<Option<DisplayLink>>,
     /// The selection drawn last, and where.
     shown: RefCell<(Option<Range<TextPlace>>, Vec<CGRect>)>,
-    /// Whether a scroll hid the menu.
+    /// Whether the menu is to come once the text rests.
     menu_waits: Cell<bool>,
+    /// When UIKit last asked for its own menu.
+    menu_asked_at: Cell<Option<Instant>>,
     double_tapped_at: Cell<Option<Instant>>,
     /// Shows the menu again after a scroll. UIKit's own only opens for a touch.
     menu: RefCell<Option<Retained<UIEditMenuInteraction>>>,
@@ -189,14 +195,12 @@ define_class!(
 
         #[unsafe(method(resignFirstResponder))]
         fn resign_first_responder(&self) -> bool {
+            // UIKit hears of the end only while the view has the focus, and would leave its handles.
+            self.ivars().menu_waits.set(false);
+            self.select(None);
+            self.announce();
             // SAFETY: Forwards to `UIView` with the same signature.
-            let resigned: bool = unsafe { msg_send![super(self), resignFirstResponder] };
-            if resigned {
-                self.ivars().menu_waits.set(false);
-                self.select(None);
-                self.redraw_selection();
-            }
-            resigned
+            unsafe { msg_send![super(self), resignFirstResponder] }
         }
 
         #[unsafe(method(pointInside:withEvent:))]
@@ -259,6 +263,7 @@ define_class!(
             let extent = self.with(|text, window, cx| text.extent(window, cx)).flatten();
             self.select(extent);
             self.announce();
+            self.show_menu_soon();
         }
     }
 
@@ -550,6 +555,8 @@ define_class!(
             range: &UITextRange,
             suggested: &NSArray<UIMenuElement>,
         ) -> Option<Retained<UIMenu>> {
+            self.ivars().menu_waits.set(false);
+            self.ivars().menu_asked_at.set(Some(Instant::now()));
             self.menu(range_of(range), suggested)
         }
     }
@@ -730,11 +737,21 @@ impl TextSelectionView {
             }
             self.ivars().drag.set(None);
             self.ivars().edge_scroll.replace(None);
+            // UIKit asks for the menu itself, before or after this, but not always for the first
+            // selection in a window.
+            let asked_at = self.ivars().menu_asked_at.get();
+            if asked_at.is_none_or(|at| at.elapsed().as_secs_f64() > MENU_REST) {
+                self.show_menu_soon();
+            }
             return;
+        }
+        if self.ivars().drag.get().is_none() {
+            // UIKit puts away its own menu only.
+            self.ivars().menu_waits.set(false);
+            self.dismiss_menu();
         }
         // The view's coordinates are the window's.
         let finger = recognizer.locationInView(Some(self));
-        let speed = self.edge_speed(finger);
         let has_handle = is_named(recognizer, &["UITextInteractionNameRangeAdjustment"]);
         let mut drag = self
             .ivars()
@@ -743,6 +760,13 @@ impl TextSelectionView {
             .unwrap_or_else(|| self.grab(finger, has_handle));
         drag.finger = finger;
         drag.is_ahead = false;
+        drag.held = drag.held.filter(|(held_at, _)| rests_at(*held_at, finger));
+        // A word near an edge is held there, not dragged there.
+        let speed = if drag.held.is_some() {
+            0.
+        } else {
+            self.edge_speed(finger)
+        };
         if speed == 0. {
             drag.scrolled_at = None;
             self.ivars().edge_scroll.replace(None);
@@ -792,10 +816,15 @@ impl TextSelectionView {
             finger,
             reach: CGPoint::ZERO,
             anchor: None,
+            held: None,
             scrolled_at: None,
             is_ahead: false,
         };
-        let Some(range) = self.selection().filter(|_| has_handle) else {
+        if !has_handle {
+            drag.held = self.place_at(finger).map(|place| (finger, place));
+            return drag;
+        }
+        let Some(range) = self.selection() else {
             return drag;
         };
         let reach = |place| {
@@ -872,9 +901,15 @@ impl TextSelectionView {
 
     /// Hides the menu while the text scrolls, as UIKit does in its own scroll views.
     fn hide_menu_while_moving(&self) {
-        if !self.ivars().menu_waits.replace(true) {
+        if !self.ivars().menu_waits.get() {
             self.dismiss_menu();
         }
+        self.show_menu_soon();
+    }
+
+    /// Unless UIKit asks for the menu before that.
+    fn show_menu_soon(&self) {
+        self.ivars().menu_waits.set(true);
         // SAFETY: The view implements the selector, which takes no argument.
         unsafe {
             NSObject::cancelPreviousPerformRequestsWithTarget_selector_object(
@@ -917,6 +952,12 @@ impl TextSelectionView {
     }
 
     fn place_at(&self, point: CGPoint) -> Option<TextPlace> {
+        // The text can move under a finger that rests, as when the keyboard goes away.
+        if let Some((held_at, place)) = self.ivars().drag.get().and_then(|drag| drag.held)
+            && rests_at(held_at, point)
+        {
+            return Some(place);
+        }
         self.with(|text, window, cx| text.place_for_position(gpui_point(point), window, cx))
             .flatten()
     }
@@ -957,10 +998,18 @@ impl TextSelectionView {
         range: Option<Range<TextPlace>>,
         suggested: &NSArray<UIMenuElement>,
     ) -> Option<Retained<UIMenu>> {
+        if self.selection().is_none() {
+            // UIKit asks once more as a tap ends the selection, and shows no menu without items.
+            return Some(UIMenu::menuWithChildren(&NSArray::new(), self.mtm()));
+        }
         let range = range?;
         let items = self.with(|text, window, cx| text.menu_items(range, window, cx))?;
         let mut elements = suggested.to_vec();
-        elements.extend(items.into_iter().map(|item| self.menu_item(item)));
+        // After Copy and Select All, which come first as one group. The menu shows three items at a
+        // time on a phone.
+        let place = elements.len().min(1);
+        let items = items.into_iter().map(|item| self.menu_item(item));
+        elements.splice(place..place, items);
         let elements = NSArray::from_retained_slice(&elements);
         Some(UIMenu::menuWithChildren(&elements, self.mtm()))
     }
@@ -997,6 +1046,10 @@ fn is_named(recognizer: &UIGestureRecognizer, names: &[&str]) -> bool {
     recognizer
         .name()
         .is_some_and(|name| names.contains(&name.to_string().as_str()))
+}
+
+fn rests_at(held_at: CGPoint, point: CGPoint) -> bool {
+    (point.x - held_at.x).hypot(point.y - held_at.y) < RESTING_FINGER
 }
 
 /// How far `at` is into the zone at an edge that scrolls: 0 outside it to 1 at the edge and past it,
